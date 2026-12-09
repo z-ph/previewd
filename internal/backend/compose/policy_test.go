@@ -3,16 +3,44 @@ package compose
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/z-ph/previewd/internal/spec"
 )
 
-const (
-	testProject = "o-app-12345678-pr-1"
-	testDir     = "/work/src"
-)
+const testProject = "o-app-12345678-pr-1"
+
+// testDir is a real checkout (TestMain), because the policy resolves build
+// paths through an os.Root.
+var testDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "compose-policy")
+	if err != nil {
+		panic(err)
+	}
+	for name, data := range map[string]string{"Dockerfile": "FROM scratch\n", "app.env": "A=1\n", "opt.env": "", "docker/Dockerfile": ""} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			panic(err)
+		}
+	}
+	for link, target := range map[string]string{"etc-link": "/etc", "passwd-link": "/etc/passwd", "inner-link": "docker"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			panic(err)
+		}
+	}
+	testDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 // normalized returns a minimal valid normalised model with edits applied.
 func normalized(t *testing.T, edit func(m model)) []byte {
@@ -61,12 +89,9 @@ func svc(m model, name string) model { return m["services"].(model)[name].(model
 var expose = spec.Endpoint{Service: "web", Port: 3000}
 
 func TestPrepareValid(t *testing.T) {
-	out, upstream, err := prepare(normalized(t, nil), testProject, testDir, "previewd", expose, DefaultLimits)
+	out, err := prepare(normalized(t, nil), testProject, testDir, expose, DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if upstream != testProject+"-web:3000" {
-		t.Fatalf("upstream = %q", upstream)
 	}
 	var m model
 	if err := json.Unmarshal(out, &m); err != nil {
@@ -78,30 +103,25 @@ func TestPrepareValid(t *testing.T) {
 			t.Errorf("%s limits: %v %v %v", name, s["mem_limit"], s["cpus"], s["pids_limit"])
 		}
 	}
-	webNets := svc(m, "web")["networks"].(model)
-	if _, ok := webNets["default"]; !ok {
-		t.Error("web lost the default network")
-	}
-	ing, _ := webNets[ingressNetwork].(model)
-	if aliases, _ := ing["aliases"].([]any); len(aliases) != 1 || aliases[0] != testProject+"-web" {
-		t.Errorf("ingress aliases = %v", ing)
-	}
-	if _, ok := svc(m, "db")["networks"].(model)[ingressNetwork]; ok {
-		t.Error("db joined the shared network; only the exposed service may")
-	}
-	top := m["networks"].(model)[ingressNetwork].(model)
-	if top["name"] != "previewd" || top["external"] != true {
-		t.Errorf("ingress network = %v", top)
+	// The file never mentions the shared proxy network: previewd connects
+	// the exposed service itself after up.
+	if strings.Contains(string(out), "external") || len(m["networks"].(model)) != 1 {
+		t.Errorf("networks = %v", m["networks"])
 	}
 }
 
-func TestPrepareAddsNetworksWhenMissing(t *testing.T) {
-	in := normalized(t, func(m model) {
-		delete(m, "networks")
-		delete(svc(m, "web"), "networks")
-		delete(svc(m, "db"), "networks")
-	})
-	out, _, err := prepare(in, testProject, testDir, "pv", expose, Limits{Memory: "2g", CPUs: 2, PIDs: 10})
+func TestAlias(t *testing.T) {
+	a := Alias(strings.Repeat("long-owner-long-repository-name", 3)+"-pr-12345", "web")
+	if len(a) != 19 || !strings.HasPrefix(a, "pv-") {
+		t.Fatalf("alias %q", a)
+	}
+	if a == Alias("x-pr-1", "web") || Alias("p", "web") == Alias("p", "api") {
+		t.Fatal("aliases collide")
+	}
+}
+
+func TestPrepareCustomLimits(t *testing.T) {
+	out, err := prepare(normalized(t, nil), testProject, testDir, expose, Limits{Memory: "2g", CPUs: 2, PIDs: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,10 +129,7 @@ func TestPrepareAddsNetworksWhenMissing(t *testing.T) {
 	if err := json.Unmarshal(out, &m); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := svc(m, "web")["networks"].(model)["default"]; !ok {
-		t.Error("default network not kept")
-	}
-	if svc(m, "web")["mem_limit"] != "2g" {
+	if svc(m, "web")["mem_limit"] != "2g" || svc(m, "db")["pids_limit"] != 10.0 {
 		t.Error("custom limits ignored")
 	}
 }
@@ -152,16 +169,18 @@ func TestPrepareRejects(t *testing.T) {
 		{"network external", func(m model) { m["networks"].(model)["default"].(model)["external"] = true }, `network "default": "external"`},
 		{"network driver", func(m model) { m["networks"].(model)["default"].(model)["driver"] = "macvlan" }, "driver macvlan"},
 		{"network ipam", func(m model) { m["networks"].(model)["default"].(model)["ipam"] = model{"config": []any{}} }, "ipam is not allowed"},
-		{"reserved network key", func(m model) {
-			m["networks"].(model)[ingressNetwork] = model{"name": testProject + "_" + ingressNetwork}
-		}, "reserved for previewd"},
 		{"undeclared service network", func(m model) { svc(m, "db")["networks"] = model{"other": nil} }, `network "other" is not declared`},
 		{"service network ip", func(m model) {
 			svc(m, "db")["networks"] = model{"default": model{"ipv4_address": "10.0.0.2"}}
 		}, "networks.default.ipv4_address"},
-		{"build context outside", func(m model) { svc(m, "web")["build"].(model)["context"] = "/etc" }, "build context must be inside"},
-		{"build context sibling", func(m model) { svc(m, "web")["build"].(model)["context"] = testDir + "-other" }, "build context must be inside"},
-		{"build remote", func(m model) { svc(m, "web")["build"].(model)["context"] = "https://x/y.git" }, "build context must be inside"},
+		{"build context outside", func(m model) { svc(m, "web")["build"].(model)["context"] = "/etc" }, "build context must be"},
+		{"build context sibling", func(m model) { svc(m, "web")["build"].(model)["context"] = testDir + "-other" }, "build context must be"},
+		{"build remote", func(m model) { svc(m, "web")["build"].(model)["context"] = "https://x/y.git" }, "build context must be"},
+		{"build context symlink out", func(m model) { svc(m, "web")["build"].(model)["context"] = testDir + "/etc-link" }, "build context must be"},
+		{"build context missing", func(m model) { svc(m, "web")["build"].(model)["context"] = testDir + "/nope" }, "build context must be"},
+		{"build context is a file", func(m model) { svc(m, "web")["build"].(model)["context"] = testDir + "/app.env" }, "build context must be"},
+		{"dockerfile symlink out", func(m model) { svc(m, "web")["build"].(model)["dockerfile"] = "passwd-link" }, "build.dockerfile"},
+		{"dockerfile missing", func(m model) { svc(m, "web")["build"].(model)["dockerfile"] = "Nope" }, "build.dockerfile"},
 		{"dockerfile outside", func(m model) { svc(m, "web")["build"].(model)["dockerfile"] = "../../etc/Dockerfile" }, "build.dockerfile"},
 		{"dockerfile absolute outside", func(m model) { svc(m, "web")["build"].(model)["dockerfile"] = "/etc/Dockerfile" }, "build.dockerfile"},
 		{"build ssh", func(m model) { svc(m, "web")["build"].(model)["ssh"] = []any{"default"} }, "build.ssh"},
@@ -170,7 +189,9 @@ func TestPrepareRejects(t *testing.T) {
 		{"build contexts", func(m model) { svc(m, "web")["build"].(model)["additional_contexts"] = model{} }, "build.additional_contexts"},
 		{"build tags", func(m model) { svc(m, "web")["build"].(model)["tags"] = []any{"postgres:17"} }, "build.tags"},
 		{"image with build", func(m model) { svc(m, "web")["image"] = "postgres:17" }, "image cannot be combined with build"},
-		{"env_file outside", func(m model) { svc(m, "web")["env_file"] = []any{"/etc/environment"} }, "env_file must be inside"},
+		{"env_file outside", func(m model) { svc(m, "web")["env_file"] = []any{"/etc/environment"} }, "env_file must be"},
+		{"env_file symlink out", func(m model) { svc(m, "web")["env_file"] = []any{testDir + "/passwd-link"} }, "env_file must be"},
+		{"label_file", func(m model) { svc(m, "web")["label_file"] = []any{"/etc/hostname"} }, `"label_file" is not allowed`},
 		{"env_file form", func(m model) { svc(m, "web")["env_file"] = "x" }, "env_file has an unexpected form"},
 		{"reserved label", func(m model) { svc(m, "web")["labels"] = model{"com.docker.compose.project": "x"} }, "reserved"},
 		{"service not a map", func(m model) { m["services"].(model)["bad"] = "x" }, `service "bad": not a mapping`},
@@ -178,7 +199,7 @@ func TestPrepareRejects(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := prepare(normalized(t, tt.edit), testProject, testDir, "previewd", expose, DefaultLimits)
+			_, err := prepare(normalized(t, tt.edit), testProject, testDir, expose, DefaultLimits)
 			var verr *spec.ValidationError
 			if !errors.As(err, &verr) {
 				t.Fatalf("err = %v, want ValidationError", err)
@@ -191,29 +212,54 @@ func TestPrepareRejects(t *testing.T) {
 }
 
 func TestPrepareBadInput(t *testing.T) {
-	if _, _, err := prepare([]byte("{"), testProject, testDir, "pv", expose, DefaultLimits); err == nil {
+	if _, err := prepare([]byte("{"), testProject, testDir, expose, DefaultLimits); err == nil {
 		t.Error("invalid JSON accepted")
 	}
 	other := spec.Endpoint{Service: "nope", Port: 1}
 	var verr *spec.ValidationError
-	if _, _, err := prepare(normalized(t, nil), testProject, testDir, "pv", other, DefaultLimits); !errors.As(err, &verr) {
+	if _, err := prepare(normalized(t, nil), testProject, testDir, other, DefaultLimits); !errors.As(err, &verr) {
 		t.Errorf("unknown expose service: %v", err)
+	}
+	if _, err := prepare(normalized(t, nil), testProject, filepath.Join(testDir, "missing"), expose, DefaultLimits); err == nil {
+		t.Error("missing checkout accepted")
 	}
 }
 
-func TestInside(t *testing.T) {
-	for p, want := range map[string]bool{
-		"/work/src":         true,
-		"/work/src/a/b":     true,
-		"/work/src/../x":    false,
-		"/work/srcx":        false,
-		"/work":             false,
-		"relative/path":     false,
-		"":                  false,
-		"/work/src/..hid/x": true,
+func TestPrepareAcceptsInnerLinks(t *testing.T) {
+	in := normalized(t, func(m model) {
+		svc(m, "web")["build"].(model)["context"] = testDir + "/inner-link"
+	})
+	if _, err := prepare(in, testProject, testDir, expose, DefaultLimits); err != nil {
+		t.Fatalf("symlink inside the checkout rejected: %v", err)
+	}
+}
+
+func TestCheckoutHas(t *testing.T) {
+	root, err := os.OpenRoot(testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	c := &checkout{dir: testDir, root: root}
+	for _, tt := range []struct {
+		p    string
+		dir  bool
+		want bool
+	}{
+		{testDir, true, true},
+		{testDir + "/docker", true, true},
+		{testDir + "/Dockerfile", false, true},
+		{testDir + "/Dockerfile", true, false},
+		{testDir + "/docker", false, false},
+		{testDir + "/../x", true, false},
+		{testDir + "x", true, false},
+		{"relative", true, false},
+		{"", true, false},
+		{testDir + "/etc-link", true, false},
+		{testDir + "/inner-link", true, true},
 	} {
-		if got := inside("/work/src", p); got != want {
-			t.Errorf("inside(%q) = %v, want %v", p, got, want)
+		if got := c.has(tt.p, tt.dir); got != tt.want {
+			t.Errorf("has(%q, %v) = %v, want %v", tt.p, tt.dir, got, tt.want)
 		}
 	}
 }

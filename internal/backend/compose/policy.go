@@ -1,8 +1,11 @@
 package compose
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,26 +19,11 @@ import (
 // the repository is untrusted, and anything not listed could reach the host
 // (bind mounts, privileged, devices, host namespaces, extra networks...).
 
+// Key allowlists live in spec (keys.go), shared with the raw-file check.
 var (
-	topKeys = set("name", "services", "networks", "volumes")
-
-	serviceKeys = set("image", "build", "command", "entrypoint", "environment", "env_file",
-		"depends_on", "healthcheck", "expose", "working_dir", "user", "labels", "tmpfs",
-		"volumes", "networks", "restart", "stop_grace_period", "stop_signal", "init",
-		"pull_policy", "platform", "hostname", "tty", "stdin_open", "profiles")
-
-	// No ssh, secrets, network, entitlements, extra_hosts, additional_contexts,
-	// cache_from/cache_to (local cache paths) or tags (could overwrite shared
-	// image names).
-	buildKeys = set("context", "dockerfile", "dockerfile_inline", "args", "target", "labels",
-		"no_cache", "pull")
-
 	mountKeys       = set("type", "source", "target", "read_only", "volume", "tmpfs")
-	networkKeys     = set("name", "ipam", "internal", "labels", "driver")
-	volumeKeys      = set("name", "labels")
 	serviceNetKeys  = set("aliases")
 	limitKeys       = []string{"mem_limit", "cpus", "pids_limit"}
-	ingressNetwork  = "previewd_ingress" // key of the shared proxy network in the final model
 	reservedLabelNS = "com.docker."
 )
 
@@ -50,13 +38,13 @@ func set(keys ...string) map[string]bool {
 type model = map[string]any
 
 // checkModel validates a normalised compose model for project, whose
-// repository checkout is dir. It returns all problems found.
-func checkModel(m model, project, dir string) []string {
+// repository checkout is src. It returns all problems found.
+func checkModel(m model, project string, src *checkout) []string {
 	var problems []string
 	addf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
 	for _, k := range sortedKeys(m) {
-		if !topKeys[k] && !strings.HasPrefix(k, "x-") {
+		if !spec.TopLevelKeyAllowed(k) {
 			addf("top-level %q is not allowed", k)
 		}
 	}
@@ -67,11 +55,7 @@ func checkModel(m model, project, dir string) []string {
 	networks, _ := m["networks"].(model)
 	for _, k := range sortedKeys(networks) {
 		n, _ := networks[k].(model)
-		if k == ingressNetwork {
-			addf("network %q: the name is reserved for previewd", k)
-			continue
-		}
-		for _, key := range unknownKeys(n, networkKeys) {
+		for _, key := range unknownKeys(n, spec.NetworkKeyAllowed) {
 			addf("network %q: %q is not allowed", k, key)
 		}
 		if name, _ := n["name"].(string); name != project+"_"+k {
@@ -88,7 +72,7 @@ func checkModel(m model, project, dir string) []string {
 	volumes, _ := m["volumes"].(model)
 	for _, k := range sortedKeys(volumes) {
 		v, _ := volumes[k].(model)
-		for _, key := range unknownKeys(v, volumeKeys) {
+		for _, key := range unknownKeys(v, spec.VolumeKeyAllowed) {
 			addf("volume %q: %q is not allowed", k, key)
 		}
 		if name, _ := v["name"].(string); name != project+"_"+k {
@@ -106,38 +90,38 @@ func checkModel(m model, project, dir string) []string {
 			addf("service %q: not a mapping", name)
 			continue
 		}
-		for _, p := range checkService(svc, networks, volumes, dir) {
+		for _, p := range checkService(svc, networks, volumes, src) {
 			addf("service %q: %s", name, p)
 		}
 	}
 	return problems
 }
 
-func checkService(svc, networks, volumes model, dir string) []string {
+func checkService(svc, networks, volumes model, src *checkout) []string {
 	var problems []string
 	addf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
 	for _, k := range sortedKeys(svc) {
-		if !serviceKeys[k] && !strings.HasPrefix(k, "x-") {
+		if !spec.ServiceKeyAllowed(k) {
 			addf("%q is not allowed", k)
 		}
 	}
 
 	if b, ok := svc["build"]; ok {
 		build, _ := b.(model)
-		for _, k := range unknownKeys(build, buildKeys) {
+		for _, k := range unknownKeys(build, spec.BuildKeyAllowed) {
 			addf("build.%s is not allowed", k)
 		}
 		ctx, _ := build["context"].(string)
-		if !inside(dir, ctx) {
-			addf("build context must be inside the repository")
+		if !src.has(ctx, true) {
+			addf("build context must be a directory inside the repository")
 		}
 		if df, ok := build["dockerfile"].(string); ok {
 			if !filepath.IsAbs(df) {
 				df = filepath.Join(ctx, df)
 			}
-			if !inside(dir, df) {
-				addf("build.dockerfile must be inside the repository")
+			if !src.has(df, false) {
+				addf("build.dockerfile must be a file inside the repository")
 			}
 		}
 		// compose tags the built image with `image`; a shared name such as
@@ -147,6 +131,8 @@ func checkService(svc, networks, volumes model, dir string) []string {
 		}
 	}
 
+	// compose v5 inlines env_file into environment, so this only matters
+	// for compose versions that keep the key.
 	switch files := svc["env_file"].(type) {
 	case nil:
 	case []any:
@@ -155,8 +141,8 @@ func checkService(svc, networks, volumes model, dir string) []string {
 			if e, ok := f.(model); ok {
 				p, _ = e["path"].(string)
 			}
-			if !inside(dir, p) {
-				addf("env_file must be inside the repository")
+			if !src.has(p, false) {
+				addf("env_file must be a file inside the repository")
 			}
 		}
 	default:
@@ -173,12 +159,12 @@ func checkService(svc, networks, volumes model, dir string) []string {
 
 	if nets, ok := svc["networks"].(model); ok {
 		for _, k := range sortedKeys(nets) {
-			if _, declared := networks[k]; !declared || k == ingressNetwork {
+			if _, declared := networks[k]; !declared {
 				addf("network %q is not declared", k)
 				continue
 			}
 			if cfg, ok := nets[k].(model); ok {
-				for _, key := range unknownKeys(cfg, serviceNetKeys) {
+				for _, key := range unknownKeys(cfg, in(serviceNetKeys)) {
 					addf("networks.%s.%s is not allowed", k, key)
 				}
 			}
@@ -188,7 +174,7 @@ func checkService(svc, networks, volumes model, dir string) []string {
 	mounts, _ := svc["volumes"].([]any)
 	for _, raw := range mounts {
 		mnt, _ := raw.(model)
-		for _, k := range unknownKeys(mnt, mountKeys) {
+		for _, k := range unknownKeys(mnt, in(mountKeys)) {
 			addf("volume mount option %q is not allowed", k)
 		}
 		target, _ := mnt["target"].(string)
@@ -207,24 +193,45 @@ func checkService(svc, networks, volumes model, dir string) []string {
 	return problems
 }
 
-// inside reports whether p is dir or below it (both absolute, cleaned).
-func inside(dir, p string) bool {
+// checkout answers whether paths of the normalised model lie inside the
+// repository checkout. Paths are resolved through an os.Root, so symbolic
+// links in the checkout are followed only as far as they stay inside it.
+type checkout struct {
+	dir  string // absolute
+	root *os.Root
+}
+
+// has reports whether the absolute path p is inside the checkout and exists
+// there as a directory (dir) or regular file.
+func (c *checkout) has(p string, dir bool) bool {
 	if p == "" || !filepath.IsAbs(p) {
 		return false
 	}
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	rel, err := filepath.Rel(c.dir, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	fi, err := c.root.Stat(rel)
+	if err != nil {
+		return false
+	}
+	if dir {
+		return fi.IsDir()
+	}
+	return fi.Mode().IsRegular()
 }
 
-func unknownKeys(m model, allowed map[string]bool) []string {
+func unknownKeys(m model, allowed func(string) bool) []string {
 	var out []string
 	for _, k := range sortedKeys(m) {
-		if !allowed[k] {
+		if !allowed(k) {
 			out = append(out, k)
 		}
 	}
 	return out
 }
+
+func in(m map[string]bool) func(string) bool { return func(k string) bool { return m[k] } }
 
 func sortedKeys(m model) []string {
 	keys := make([]string, 0, len(m))
@@ -235,23 +242,28 @@ func sortedKeys(m model) []string {
 	return keys
 }
 
-// prepare validates the normalised model and turns it into the file previewd
-// runs: resource limits on every service, and the exposed service (only that
-// one) attached to the shared proxy network under a per-project alias.
-func prepare(normalized []byte, project, dir, network string, expose spec.Endpoint, limits Limits) ([]byte, string, error) {
+// prepare validates the normalised model of the checkout in dir and turns it
+// into the file previewd runs: the same model with resource limits on every
+// service. The exposed service joins the shared proxy network only after
+// `up`, through `docker network connect` with a previewd-chosen alias (see
+// Backend.Up), so nothing in the file can claim a name on that network.
+func prepare(normalized []byte, project, dir string, expose spec.Endpoint, limits Limits) ([]byte, error) {
 	var m model
 	if err := json.Unmarshal(normalized, &m); err != nil {
-		return nil, "", fmt.Errorf("parse normalised compose model: %w", err)
+		return nil, fmt.Errorf("parse normalised compose model: %w", err)
 	}
-	if problems := checkModel(m, project, dir); len(problems) > 0 {
-		return nil, "", &spec.ValidationError{Problems: problems}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if problems := checkModel(m, project, &checkout{dir: dir, root: root}); len(problems) > 0 {
+		return nil, &spec.ValidationError{Problems: problems}
 	}
 	services := m["services"].(model)
-	svc, ok := services[expose.Service].(model)
-	if !ok {
-		return nil, "", &spec.ValidationError{Problems: []string{fmt.Sprintf("x-preview.expose.service %q is not a service", expose.Service)}}
+	if _, ok := services[expose.Service].(model); !ok {
+		return nil, &spec.ValidationError{Problems: []string{fmt.Sprintf("x-preview.expose.service %q is not a service", expose.Service)}}
 	}
-
 	for _, name := range sortedKeys(services) {
 		s := services[name].(model)
 		for _, k := range limitKeys {
@@ -261,25 +273,15 @@ func prepare(normalized []byte, project, dir, network string, expose spec.Endpoi
 		s["cpus"] = limits.CPUs
 		s["pids_limit"] = limits.PIDs
 	}
+	return json.MarshalIndent(m, "", "  ")
+}
 
-	alias := project + "-" + strings.ToLower(expose.Service)
-	nets, _ := svc["networks"].(model)
-	if nets == nil {
-		nets = model{"default": nil}
-	}
-	nets[ingressNetwork] = model{"aliases": []any{alias}}
-	svc["networks"] = nets
-
-	top, _ := m["networks"].(model)
-	if top == nil {
-		top = model{}
-	}
-	top[ingressNetwork] = model{"name": network, "external": true}
-	m["networks"] = top
-
-	out, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return nil, "", err
-	}
-	return out, fmt.Sprintf("%s:%d", alias, expose.Port), nil
+// Alias is the DNS name of a preview's exposed service on the shared proxy
+// network: "pv-" and 16 hex digits of a hash of project and service. It is
+// short (DNS labels are limited to 63 characters, project names are not)
+// and cannot be produced by a compose service or container name, all of
+// which start with the project name.
+func Alias(project, service string) string {
+	sum := sha256.Sum256([]byte(project + "\x00" + service))
+	return "pv-" + hex.EncodeToString(sum[:8])
 }

@@ -125,8 +125,12 @@ type rawXPreview struct {
 // ParseConfig parses and validates the contents of a .preview/compose.yml.
 // Validation problems are returned as a *ValidationError.
 func ParseConfig(data []byte) (*Config, error) {
+	doc, err := singleDocument(data)
+	if err != nil {
+		return nil, &ValidationError{Problems: []string{err.Error()}}
+	}
 	var raw rawFile
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	if err := doc.Decode(&raw); err != nil {
 		return nil, &ValidationError{Problems: []string{"invalid YAML: " + yamlMessage(err)}}
 	}
 
@@ -142,6 +146,7 @@ func ParseConfig(data []byte) (*Config, error) {
 	if !raw.Include.IsZero() {
 		addf("include is not supported")
 	}
+	problems = append(problems, checkKeys(doc)...)
 	for name, svc := range raw.Services {
 		cfg.Services = append(cfg.Services, name)
 		if svc == nil {
@@ -251,4 +256,89 @@ func yamlMessage(err error) string {
 	msg = strings.TrimPrefix(msg, "yaml: unmarshal errors:\n")
 	msg = strings.TrimPrefix(msg, "yaml: ")
 	return strings.Join(strings.Fields(msg), " ")
+}
+
+// singleDocument parses data as exactly one YAML document. compose merges
+// every document of a multi-document file, so a second document would
+// bypass every check made on the first.
+func singleDocument(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &yaml.Node{}, nil // empty file
+		}
+		return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
+	}
+	for {
+		var extra yaml.Node
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			return &doc, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
+		}
+		if len(extra.Content) > 0 && extra.Content[0].Tag != "!!null" {
+			return nil, errors.New("multiple YAML documents (---) are not supported")
+		}
+	}
+}
+
+// checkKeys applies the key allowlists (keys.go) to the raw file. Decoding
+// into maps resolves anchors and merge keys (<<: *base), so keys cannot hide
+// behind them. Keys with a dedicated message elsewhere are skipped here.
+func checkKeys(doc *yaml.Node) []string {
+	var top map[string]any
+	if err := doc.Decode(&top); err != nil {
+		return nil // reported by the typed decode
+	}
+	var problems []string
+	addf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	special := set("include", "ports", "container_name", "network_mode")
+
+	for _, k := range sortedKeys(top) {
+		if !TopLevelKeyAllowed(k) && !rawTopLevelKeys[k] && !special[k] {
+			addf("top-level %q is not allowed", k)
+		}
+	}
+	for _, section := range []struct {
+		name    string
+		allowed func(string) bool
+	}{{"networks", NetworkKeyAllowed}, {"volumes", VolumeKeyAllowed}} {
+		entries, _ := top[section.name].(map[string]any)
+		for _, name := range sortedKeys(entries) {
+			entry, _ := entries[name].(map[string]any)
+			for _, k := range sortedKeys(entry) {
+				if !section.allowed(k) {
+					addf("%s %q: %q is not allowed", section.name[:len(section.name)-1], name, k)
+				}
+			}
+		}
+	}
+	services, _ := top["services"].(map[string]any)
+	for _, name := range sortedKeys(services) {
+		svc, _ := services[name].(map[string]any)
+		for _, k := range sortedKeys(svc) {
+			if !ServiceKeyAllowed(k) && !rawServiceKeys[k] && !special[k] {
+				addf("service %q: %q is not allowed", name, k)
+			}
+		}
+		build, _ := svc["build"].(map[string]any)
+		for _, k := range sortedKeys(build) {
+			if !BuildKeyAllowed(k) {
+				addf("service %q: build.%s is not allowed", name, k)
+			}
+		}
+	}
+	return problems
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

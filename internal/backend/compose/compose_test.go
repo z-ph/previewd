@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,10 @@ func (f *fakeRunner) Run(_ context.Context, c Command) error {
 	answer := f.answers[verb(c.Args)]
 	f.mu.Unlock()
 	if answer == nil {
+		if verb(c.Args) == "ps" && slices.Contains(c.Args, "--quiet") {
+			_, err := io.WriteString(c.Stdout, "c1\n")
+			return err
+		}
 		return nil
 	}
 	return answer(c)
@@ -137,10 +142,10 @@ func TestUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := ref.Project() + "-web:3000"; upstream != want {
+	if want := Alias(ref.Project(), "web") + ":3000"; upstream != want {
 		t.Fatalf("upstream = %q, want %q", upstream, want)
 	}
-	if got, want := r.verbs(), []string{"config", "network inspect", "up", "exec"}; !reflect.DeepEqual(got, want) {
+	if got, want := r.verbs(), []string{"config", "network inspect", "up", "ps", "network connect", "exec"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
 
@@ -184,8 +189,14 @@ func TestUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(data, []byte(ingressNetwork)) || !bytes.Contains(data, []byte("pids_limit")) {
-		t.Errorf("generated model lacks ingress network or limits:\n%s", data)
+	if bytes.Contains(data, []byte("external")) || !bytes.Contains(data, []byte("pids_limit")) {
+		t.Errorf("generated model mentions an external network or lacks limits:\n%s", data)
+	}
+	if got, want := r.call("network connect").Args, []string{"network", "connect", "--alias", Alias(ref.Project(), "web"), "previewd", "c1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("connect args %q, want %q", got, want)
+	}
+	if got := strings.Join(r.call("ps").Args, " "); !strings.HasSuffix(got, "ps --quiet -- web") {
+		t.Errorf("ps args %q", got)
 	}
 	if fi, err := os.Stat(emptyEnvPath); err != nil || fi.Size() != 0 {
 		t.Errorf("empty env file: %v", err)
@@ -248,7 +259,10 @@ func TestUpFailures(t *testing.T) {
 		answers map[string]func(Command) error
 		want    string
 	}{
-		{"config fails", map[string]func(Command) error{"config": fail("yaml: bad indentation")}, "bad indentation"},
+		{"config fails", map[string]func(Command) error{"config": fail("failed to read /etc/shadow: line 1: root:$6$secret")}, "is not valid for docker compose"},
+		{"ps fails", map[string]func(Command) error{"config": configAnswer(dir), "ps": fail("ps broke")}, "ps broke"},
+		{"no container", map[string]func(Command) error{"config": configAnswer(dir), "ps": func(Command) error { return nil }}, "has no running container"},
+		{"connect fails", map[string]func(Command) error{"config": configAnswer(dir), "network connect": fail("no such network")}, "no such network"},
 		{"policy", map[string]func(Command) error{"config": func(c Command) error {
 			_, err := io.WriteString(c.Stdout, `{"name":"`+ref.Project()+`","services":{"web":{"privileged":true}}}`)
 			return err
@@ -277,6 +291,9 @@ func TestUpFailures(t *testing.T) {
 			_, err := b.Up(context.Background(), upRequest(dir, true))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want mention of %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error echoes compose config output: %v", err)
 			}
 		})
 	}
@@ -506,5 +523,36 @@ func TestUpRelativeDir(t *testing.T) {
 	}
 	if f, _ := flag(r.call("config").Args, "-f"); f != filepath.Join(dir, ".preview", "compose.yml") {
 		t.Errorf("config -f %q", f)
+	}
+}
+
+func TestUpReconnectAlreadyConnected(t *testing.T) {
+	dir := t.TempDir()
+	r := &fakeRunner{answers: map[string]func(Command) error{
+		"config": configAnswer(dir),
+		"ps": func(c Command) error {
+			_, err := io.WriteString(c.Stdout, "c1\nc2\n")
+			return err
+		},
+		"network connect": func(c Command) error {
+			if c.Args[len(c.Args)-1] == "c1" {
+				fmt.Fprintln(c.Stderr, "Error response from daemon: endpoint with name x already exists in network previewd")
+				return errors.New("exit status 1")
+			}
+			return nil
+		},
+	}}
+	b, _ := newBackend(t, r)
+	if _, err := b.Up(context.Background(), upRequest(dir, false)); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, v := range r.verbs() {
+		if v == "network connect" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("connect calls = %d, want one per container", n)
 	}
 }

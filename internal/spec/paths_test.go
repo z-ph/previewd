@@ -126,3 +126,50 @@ func TestLoadConfigCheckPaths(t *testing.T) {
 		t.Errorf("problems = %q", verr.Problems)
 	}
 }
+
+func TestParseConfigRejectsFileReadingKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"second document", pathsHead + "---\nservices:\n  a:\n    env_file: /etc/environment\n", "multiple YAML documents"},
+		{"label_file", pathsHead + "    label_file: /etc/hostname\n", `service "a": "label_file" is not allowed`},
+		{"label_file via merge key", "x-base: &base\n  label_file: /etc/hostname\n" + pathsHead + "    <<: *base\n", `"label_file" is not allowed`},
+		{"env_file via merge key", "x-base: &base\n  env_file: /etc/environment\n" + pathsHead + "    <<: *base\n", "must be a relative path"},
+		{"configs", pathsHead + "configs:\n  c: {file: /etc/passwd}\n", `top-level "configs" is not allowed`},
+		{"secrets", pathsHead + "secrets:\n  s: {file: /etc/shadow}\n", `top-level "secrets" is not allowed`},
+		{"service secrets", pathsHead + "    secrets: [s]\n", `"secrets" is not allowed`},
+		{"privileged", pathsHead + "    privileged: true\n", `"privileged" is not allowed`},
+		{"build ssh", pathsHead + "    build: {context: .., ssh: [default]}\n", "build.ssh is not allowed"},
+		{"build additional_contexts", pathsHead + "    build: {context: .., additional_contexts: {x: /etc}}\n", "build.additional_contexts is not allowed"},
+		{"external network", pathsHead + "networks:\n  n: {external: true}\n", `network "n": "external" is not allowed`},
+		{"volume driver_opts", pathsHead + "volumes:\n  v: {driver_opts: {device: /etc}}\n", `volume "v": "driver_opts" is not allowed`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tt.yaml))
+			var verr *ValidationError
+			if !errors.As(err, &verr) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseConfigDocumentMarkers(t *testing.T) {
+	for name, y := range map[string]string{
+		"leading marker":       "---\n" + pathsHead,
+		"empty trailing doc":   pathsHead + "---\n",
+		"explicit end":         pathsHead + "...\n",
+		"version key":          "version: '3.9'\n" + pathsHead,
+		"extension in service": pathsHead + "    x-note: hi\n",
+	} {
+		if _, err := ParseConfig([]byte(y)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ParseConfig([]byte(pathsHead + "---\n: [\n")); err == nil {
+		t.Error("broken second document accepted")
+	}
+}

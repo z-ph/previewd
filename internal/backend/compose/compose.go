@@ -162,9 +162,17 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 	normalized := &limited{max: maxModel}
 	args := append(b.composeArgs(req.Ref, projectDir, userFile), "config", "--format", "json")
 	if err := b.run(ctx, state, normalized, false, args...); err != nil {
-		return "", err
+		// compose's message can quote the file it failed to read. Every
+		// file it may read was checked by spec.LoadConfig, but do not echo
+		// it anyway: the author can run the same command on the branch.
+		var cerr *CommandError
+		if errors.As(err, &cerr) {
+			cerr.Output = ""
+		}
+		return "", fmt.Errorf("%s is not valid for docker compose (run `docker compose -f %s config` on the branch for details): %w",
+			spec.ConfigPath, spec.ConfigPath, err)
 	}
-	final, upstream, err := prepare(normalized.Bytes(), req.Ref.Project(), srcDir, b.o.Network, req.Config.Expose, b.o.Limits)
+	final, err := prepare(normalized.Bytes(), req.Ref.Project(), srcDir, req.Config.Expose, b.o.Limits)
 	if err != nil {
 		return "", err
 	}
@@ -182,6 +190,10 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 	if err := b.run(ctx, state, nil, false, up...); err != nil {
 		return "", err
 	}
+	alias, err := b.connect(ctx, req.Ref, base, state, req.Config.Expose.Service)
+	if err != nil {
+		return "", err
+	}
 
 	if req.RunInit && req.Config.Init != nil {
 		exec := append(append([]string{}, base...), "exec", "-T", req.Config.Init.Service)
@@ -190,7 +202,35 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 			return "", fmt.Errorf("init: %w", err)
 		}
 	}
-	return upstream, nil
+	return fmt.Sprintf("%s:%d", alias, req.Config.Expose.Port), nil
+}
+
+// connect attaches the containers of the exposed service to the shared proxy
+// network under Alias. Compose never manages that network, so service names
+// (which compose adds as aliases on every network it attaches) never appear
+// there. Recreated containers are reconnected on every Up.
+func (b *Backend) connect(ctx context.Context, ref spec.PRRef, base []string, dir, service string) (string, error) {
+	ids := &limited{max: maxPSOutput}
+	ps := append(append([]string{}, base...), "ps", "--quiet", "--", service)
+	if err := b.run(ctx, dir, ids, false, ps...); err != nil {
+		return "", err
+	}
+	containers := strings.Fields(ids.String())
+	if len(containers) == 0 {
+		return "", fmt.Errorf("service %q has no running container", service)
+	}
+	alias := Alias(ref.Project(), service)
+	for _, id := range containers {
+		err := b.run(ctx, dir, nil, false, "network", "connect", "--alias", alias, b.o.Network, id)
+		var cerr *CommandError
+		if errors.As(err, &cerr) && strings.Contains(cerr.Output, "already exists") {
+			continue // not recreated: still connected with the same alias
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return alias, nil
 }
 
 func (b *Backend) ensureNetwork(ctx context.Context, dir string) error {

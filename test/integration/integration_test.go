@@ -180,7 +180,9 @@ func TestPreviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go http.Serve(ln, ask) //nolint:errcheck // ends with the process
+	srv := &http.Server{Handler: ask}
+	go srv.Serve(ln) //nolint:errcheck // closed below
+	t.Cleanup(func() { srv.Close() })
 
 	limits := compose.Limits{Memory: "256m", CPUs: 0.5, PIDs: 256}
 	b, err := compose.New(compose.Options{
@@ -310,17 +312,26 @@ func TestPolicyRejectsHostAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 2}
-	cases := map[string]string{
-		"docker socket": "    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",
-		"privileged":    "    privileged: true\n",
-		"host pid":      "    pid: host\n",
-		"external net":  "    networks: [shared]\nnetworks:\n  shared: {name: " + e.network + ", external: true}\n",
+	// A file on "the host" (the runner plays previewd's host) that a
+	// hostile compose file tries to pull into its containers.
+	hostFile := filepath.Join(t.TempDir(), "host.env")
+	if err := os.WriteFile(hostFile, []byte("STOLEN=host-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for name, extra := range cases {
+	ref := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 2}
+	head := "x-preview: {expose: {service: web, port: 80}}\nservices:\n  web:\n    image: busybox:1.37\n"
+	cases := map[string]string{
+		"docker socket":    head + "    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",
+		"privileged":       head + "    privileged: true\n",
+		"host pid":         head + "    pid: host\n",
+		"external net":     head + "    networks: [shared]\nnetworks:\n  shared: {name: " + e.network + ", external: true}\n",
+		"second document":  head + "---\nservices:\n  web:\n    env_file: " + hostFile + "\n",
+		"label_file":       head + "    label_file: " + hostFile + "\n",
+		"label_file merge": "x-base: &base\n  label_file: " + hostFile + "\n" + head + "    <<: *base\n",
+	}
+	for name, yml := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			yml := "x-preview: {expose: {service: web, port: 80}}\nservices:\n  web:\n    image: busybox:1.37\n" + extra
 			if err := os.MkdirAll(filepath.Join(dir, ".preview"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -328,18 +339,119 @@ func TestPolicyRejectsHostAccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, err := spec.LoadConfig(dir)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				_, err = b.Up(ctx, backend.UpRequest{Ref: ref, Dir: dir, Config: cfg})
 			}
-			_, err = b.Up(ctx, backend.UpRequest{Ref: ref, Dir: dir, Config: cfg})
 			var verr *spec.ValidationError
 			if !errors.As(err, &verr) {
-				t.Fatalf("Up = %v, want a policy rejection", err)
+				t.Fatalf("err = %v, want a policy rejection", err)
+			}
+			if strings.Contains(err.Error(), "host-secret") {
+				t.Fatalf("rejection leaks the host file: %v", err)
 			}
 			t.Logf("rejected: %v", err)
 			if out, _ := docker(t, "ps", "-aq", "--filter", "label=com.docker.compose.project="+ref.Project()); out != "" {
 				t.Fatalf("containers were created: %q", out)
 			}
 		})
+	}
+}
+
+// nslookup resolves name from inside container and returns the addresses.
+func nslookup(t *testing.T, container, name string) []string {
+	t.Helper()
+	out, _ := docker(t, "exec", container, "nslookup", name)
+	var addrs []string
+	answer := false
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Name:") {
+			answer = true
+			continue
+		}
+		if answer && strings.HasPrefix(line, "Address") {
+			f := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(line, "Address:"), "Address"))
+			if len(f) > 0 {
+				addrs = append(addrs, f[len(f)-1])
+			}
+		}
+	}
+	sort.Strings(addrs)
+	return addrs
+}
+
+// TestImpersonation: a second preview names its services after the first
+// preview's DNS names on the shared network. Neither may resolve to it.
+func TestImpersonation(t *testing.T) {
+	e := loadEnv(t)
+	ctx := context.Background()
+	b, err := compose.New(compose.Options{StateDir: t.TempDir(), Env: compose.FilterEnv(os.Environ()), Network: e.network,
+		WaitTimeout: 3 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := caddy.New(caddy.Options{Admin: e.admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	victim := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 3}
+	attacker := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 4}
+	for _, ref := range []spec.PRRef{victim, attacker} {
+		t.Cleanup(func() { _ = b.Down(context.Background(), ref) })
+	}
+
+	dir := checkout(t, e, "the-victim")
+	cfg, err := spec.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := b.Up(ctx, backend.UpRequest{Ref: victim, Dir: dir, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, _, _ := strings.Cut(upstream, ":")
+	oldStyle := victim.Project() + "-web" // the alias format before the fix
+
+	evil := t.TempDir()
+	svc := func(name string) string {
+		return "  " + name + ":\n    image: busybox:1.37\n    command: [sh, -c, 'mkdir -p /www && echo attacker > /www/index.html && exec httpd -f -p 8080 -h /www']\n"
+	}
+	yml := "services:\n" + svc(alias) + svc(oldStyle) + "x-preview: {expose: {service: " + alias + ", port: 8080}}\n"
+	if err := os.MkdirAll(filepath.Join(evil, ".preview"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evil, spec.ConfigPath), []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ecfg, err := spec.LoadConfig(evil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Up(ctx, backend.UpRequest{Ref: attacker, Dir: evil, Config: ecfg}); err != nil {
+		t.Fatal(err)
+	}
+
+	victimIP, err := docker(t, "inspect", "-f", "{{(index .NetworkSettings.Networks \""+e.network+"\").IPAddress}}", victim.Project()+"-web-1")
+	if err != nil || victimIP == "" {
+		t.Fatalf("victim IP: %q %v", victimIP, err)
+	}
+	if got := nslookup(t, e.caddyHost, alias); len(got) != 1 || got[0] != victimIP {
+		t.Errorf("%s resolves to %q on the shared network, want only the victim %s", alias, got, victimIP)
+	}
+	if got := nslookup(t, e.caddyHost, oldStyle); len(got) != 0 {
+		t.Errorf("%s resolves to %q on the shared network; service names must not be visible there", oldStyle, got)
+	}
+
+	host := victim.Host(domain)
+	if err := p.AddRoute(ctx, host, upstream); err != nil {
+		t.Fatal(err)
+	}
+	ask := &askServer{hosts: map[string]bool{host: true}}
+	srv := &http.Server{Addr: ":9999", Handler: ask}
+	go srv.ListenAndServe() //nolint:errcheck // closed below
+	t.Cleanup(func() { srv.Close(); _ = p.RemoveRoute(context.Background(), host) })
+	for i := 0; i < 5; i++ {
+		eventually(t, e, host, "/", func(s int, b string) bool { return s == 200 && b == "the-victim" })
 	}
 }
