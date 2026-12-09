@@ -35,6 +35,10 @@ type Config struct {
 	Services []string // service names, sorted
 	Expose   Endpoint
 	Init     *InitHook // nil when the file has no init hook
+
+	// paths are the local files and directories the compose file refers
+	// to; LoadConfig checks that they stay inside the repository.
+	paths []pathRef
 }
 
 // InitHook is a command run inside a service once, after the preview's first
@@ -82,11 +86,19 @@ func LoadConfig(dir string) (*Config, error) {
 	if len(data) > maxConfigSize {
 		return nil, &ValidationError{Problems: []string{fmt.Sprintf("file is larger than %d bytes", maxConfigSize)}}
 	}
-	return ParseConfig(data)
+	cfg, err := ParseConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if problems := checkPaths(root, cfg.paths); len(problems) > 0 {
+		return nil, &ValidationError{Problems: problems}
+	}
+	return cfg, nil
 }
 
 type rawFile struct {
 	Services map[string]*rawService `yaml:"services"`
+	Include  yaml.Node              `yaml:"include"`
 	XPreview yaml.Node              `yaml:"x-preview"`
 }
 
@@ -94,6 +106,9 @@ type rawService struct {
 	ContainerName string      `yaml:"container_name"`
 	Ports         []yaml.Node `yaml:"ports"`
 	NetworkMode   string      `yaml:"network_mode"`
+	Build         yaml.Node   `yaml:"build"`
+	EnvFile       yaml.Node   `yaml:"env_file"`
+	Extends       yaml.Node   `yaml:"extends"`
 }
 
 type rawXPreview struct {
@@ -122,6 +137,11 @@ func ParseConfig(data []byte) (*Config, error) {
 	if len(raw.Services) == 0 {
 		addf("no services defined")
 	}
+	// `docker compose config` reads every file these keys point at, so they
+	// are checked before it runs: other files could be anywhere on the host.
+	if !raw.Include.IsZero() {
+		addf("include is not supported")
+	}
 	for name, svc := range raw.Services {
 		cfg.Services = append(cfg.Services, name)
 		if svc == nil {
@@ -138,6 +158,11 @@ func ParseConfig(data []byte) (*Config, error) {
 		if svc.NetworkMode == "host" {
 			addf("service %q: network_mode: host is not allowed", name)
 		}
+		refs, errs := servicePaths(svc)
+		for _, e := range errs {
+			addf("service %q: %s", name, e)
+		}
+		cfg.paths = append(cfg.paths, refs...)
 	}
 	sort.Strings(cfg.Services)
 	has := func(service string) bool {

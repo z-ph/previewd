@@ -1,0 +1,24 @@
+services:
+  web:
+    build: ..
+    environment:
+      # previewd runs compose with a minimal environment: this must not see
+      # the runner's IT_SECRET.
+      LEAK: ${IT_SECRET:-not-leaked}
+    volumes:
+      - data:/www/data
+    depends_on: [cache]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 1s
+      retries: 30
+  cache:
+    image: busybox:1.37
+    command: ["sleep", "infinity"]
+volumes:
+  data: {}
+x-preview:
+  expose: {service: web, port: 8080}
+  init:
+    service: web
+    command: echo seeded >> /www/data/seed.txt
