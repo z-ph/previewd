@@ -1,0 +1,95 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - forbidigo
+    - errorlint
+    - gocritic
+    - misspell
+    - revive
+    - unconvert
+  settings:
+    # Dependency direction (see AGENTS.md):
+    #   spec <- store / github / backend/* / proxy/* <- reconcile <- server <- cmd
+    depguard:
+      rules:
+        spec:
+          files: ["**/internal/spec/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/store, desc: "spec is the bottom layer" }
+            - { pkg: github.com/z-ph/previewd/internal/github, desc: "spec is the bottom layer" }
+            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "spec is the bottom layer" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "spec is the bottom layer" }
+            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "spec is the bottom layer" }
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "spec is the bottom layer" }
+        store:
+          files: ["**/internal/store/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+        github:
+          files: ["**/internal/github/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+        backend:
+          files: ["**/internal/backend/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+        proxy:
+          files: ["**/internal/proxy/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+        reconcile:
+          files: ["**/internal/reconcile/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/server, desc: "orchestration must not depend on server" }
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "only cmd wires things together" }
+        reconcile-no-concrete:
+          files: ["**/internal/reconcile/**", "**/internal/server/**", "!$test"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/backend/compose, desc: "use the backend.Backend interface; only cmd picks implementations" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy/caddy, desc: "use the proxy.Proxy interface; only cmd picks implementations" }
+        server:
+          files: ["**/internal/server/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "only cmd wires things together" }
+        config-only-in-cmd:
+          files: ["**/internal/**"]
+          deny:
+            - { pkg: flag, desc: "flags are parsed in cmd/previewd only; pass values in" }
+    forbidigo:
+      forbid:
+        - pattern: ^os\.(Getenv|LookupEnv|Environ)$
+          msg: "environment is read in cmd/previewd only; pass values in"
+      analyze-types: true
+  exclusions:
+    presets:
+      - comments
+      - std-error-handling
+    rules:
+      - path: ^cmd/
+        linters: [forbidigo]
+      - path: _test\.go$
+        linters: [forbidigo]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
