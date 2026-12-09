@@ -39,6 +39,8 @@ Few and stable. Current choices:
 - SQLite: `modernc.org/sqlite` (pure Go). The binary must build with
   `CGO_ENABLED=0`.
 - GitHub: `github.com/google/go-github`.
+- YAML: `go.yaml.in/yaml/v3` (the YAML org's successor to the archived
+  `gopkg.in/yaml.v3`), for reading `.preview/compose.yml`.
 - Compose: shell out to the `docker compose` CLI; do not import compose-go unless
   parsing truly needs it.
 - Caddy: Admin API over HTTP; do not embed Caddy.
