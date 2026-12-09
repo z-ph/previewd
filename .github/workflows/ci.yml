@@ -17,7 +17,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: go vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags integration ./test/integration/
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:

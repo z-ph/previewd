@@ -35,6 +35,10 @@ type Config struct {
 	Services []string // service names, sorted
 	Expose   Endpoint
 	Init     *InitHook // nil when the file has no init hook
+
+	// paths are the local files and directories the compose file refers
+	// to; LoadConfig checks that they stay inside the repository.
+	paths []pathRef
 }
 
 // InitHook is a command run inside a service once, after the preview's first
@@ -82,11 +86,19 @@ func LoadConfig(dir string) (*Config, error) {
 	if len(data) > maxConfigSize {
 		return nil, &ValidationError{Problems: []string{fmt.Sprintf("file is larger than %d bytes", maxConfigSize)}}
 	}
-	return ParseConfig(data)
+	cfg, err := ParseConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if problems := checkPaths(root, cfg.paths); len(problems) > 0 {
+		return nil, &ValidationError{Problems: problems}
+	}
+	return cfg, nil
 }
 
 type rawFile struct {
 	Services map[string]*rawService `yaml:"services"`
+	Include  yaml.Node              `yaml:"include"`
 	XPreview yaml.Node              `yaml:"x-preview"`
 }
 
@@ -94,6 +106,9 @@ type rawService struct {
 	ContainerName string      `yaml:"container_name"`
 	Ports         []yaml.Node `yaml:"ports"`
 	NetworkMode   string      `yaml:"network_mode"`
+	Build         yaml.Node   `yaml:"build"`
+	EnvFile       yaml.Node   `yaml:"env_file"`
+	Extends       yaml.Node   `yaml:"extends"`
 }
 
 type rawXPreview struct {
@@ -110,8 +125,12 @@ type rawXPreview struct {
 // ParseConfig parses and validates the contents of a .preview/compose.yml.
 // Validation problems are returned as a *ValidationError.
 func ParseConfig(data []byte) (*Config, error) {
+	doc, err := singleDocument(data)
+	if err != nil {
+		return nil, &ValidationError{Problems: []string{err.Error()}}
+	}
 	var raw rawFile
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	if err := doc.Decode(&raw); err != nil {
 		return nil, &ValidationError{Problems: []string{"invalid YAML: " + yamlMessage(err)}}
 	}
 
@@ -122,6 +141,12 @@ func ParseConfig(data []byte) (*Config, error) {
 	if len(raw.Services) == 0 {
 		addf("no services defined")
 	}
+	// `docker compose config` reads every file these keys point at, so they
+	// are checked before it runs: other files could be anywhere on the host.
+	if !raw.Include.IsZero() {
+		addf("include is not supported")
+	}
+	problems = append(problems, checkKeys(doc)...)
 	for name, svc := range raw.Services {
 		cfg.Services = append(cfg.Services, name)
 		if svc == nil {
@@ -138,6 +163,11 @@ func ParseConfig(data []byte) (*Config, error) {
 		if svc.NetworkMode == "host" {
 			addf("service %q: network_mode: host is not allowed", name)
 		}
+		refs, errs := servicePaths(svc)
+		for _, e := range errs {
+			addf("service %q: %s", name, e)
+		}
+		cfg.paths = append(cfg.paths, refs...)
 	}
 	sort.Strings(cfg.Services)
 	has := func(service string) bool {
@@ -226,4 +256,88 @@ func yamlMessage(err error) string {
 	msg = strings.TrimPrefix(msg, "yaml: unmarshal errors:\n")
 	msg = strings.TrimPrefix(msg, "yaml: ")
 	return strings.Join(strings.Fields(msg), " ")
+}
+
+// singleDocument parses data as exactly one YAML document. compose merges
+// every document of a multi-document file, so a second document would
+// bypass every check made on the first.
+func singleDocument(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &yaml.Node{}, nil // empty file
+		}
+		return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return &doc, nil
+	case err != nil:
+		return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
+	default:
+		// Any further document, whatever its content or tag, is rejected.
+		return nil, errors.New("multiple YAML documents (---) are not supported")
+	}
+}
+
+// checkKeys applies the key allowlists (keys.go) to the raw file. Decoding
+// into maps resolves anchors and merge keys (<<: *base), so keys cannot hide
+// behind them. Keys with a dedicated message elsewhere are skipped here.
+func checkKeys(doc *yaml.Node) []string {
+	var top map[string]any
+	if err := doc.Decode(&top); err != nil {
+		// The typed decode skips unknown keys, so it can succeed where this
+		// fails; never let an undecodable file through unchecked.
+		return []string{"invalid YAML: " + yamlMessage(err)}
+	}
+	var problems []string
+	addf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	special := set("include", "ports", "container_name", "network_mode")
+
+	for _, k := range sortedKeys(top) {
+		if !TopLevelKeyAllowed(k) && !rawTopLevelKeys[k] && !special[k] {
+			addf("top-level %q is not allowed", k)
+		}
+	}
+	for _, section := range []struct {
+		name    string
+		allowed func(string) bool
+	}{{"networks", NetworkKeyAllowed}, {"volumes", VolumeKeyAllowed}} {
+		entries, _ := top[section.name].(map[string]any)
+		for _, name := range sortedKeys(entries) {
+			entry, _ := entries[name].(map[string]any)
+			for _, k := range sortedKeys(entry) {
+				if !section.allowed(k) {
+					addf("%s %q: %q is not allowed", section.name[:len(section.name)-1], name, k)
+				}
+			}
+		}
+	}
+	services, _ := top["services"].(map[string]any)
+	for _, name := range sortedKeys(services) {
+		svc, _ := services[name].(map[string]any)
+		for _, k := range sortedKeys(svc) {
+			if !ServiceKeyAllowed(k) && !rawServiceKeys[k] && !special[k] {
+				addf("service %q: %q is not allowed", name, k)
+			}
+		}
+		build, _ := svc["build"].(map[string]any)
+		for _, k := range sortedKeys(build) {
+			if !BuildKeyAllowed(k) {
+				addf("service %q: build.%s is not allowed", name, k)
+			}
+		}
+	}
+	return problems
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

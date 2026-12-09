@@ -39,6 +39,7 @@ func TestParseConfigValid(t *testing.T) {
 		Expose:   Endpoint{Service: "web", Port: 3000},
 		Init:     &InitHook{Service: "web", Command: []string{"sh", "-c", "npm run seed"}},
 	}
+	cfg.paths = nil
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
@@ -157,6 +158,7 @@ func TestLoadConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, filepath.Join(dir, ".preview", "Dockerfile"), "FROM scratch\n")
 	cfg, err := LoadConfig(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +222,7 @@ func TestLoadConfigSymlinks(t *testing.T) {
 		dir := t.TempDir()
 		mkdir(t, filepath.Join(dir, ".preview"))
 		writeFile(t, filepath.Join(dir, "compose.yml"), validConfig)
+		writeFile(t, filepath.Join(dir, ".preview", "Dockerfile"), "FROM scratch\n")
 		if err := os.Symlink("../compose.yml", filepath.Join(dir, ConfigPath)); err != nil {
 			t.Fatal(err)
 		}

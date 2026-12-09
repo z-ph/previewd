@@ -54,7 +54,9 @@ Ask before adding anything else.
 - Every package has unit tests. `reconcile` is covered branch by branch with the
   fakes.
 - Tests that need real Docker or Caddy are integration tests behind the
-  `integration` build tag and are not run by default CI.
+  `integration` build tag and are not run by default CI (CI only vets them).
+  Run them with `test/integration/run.sh` (honours `DOCKER_HOST`); it
+  creates and removes everything it needs, all named after a run id.
 - Before pushing: `go vet ./...`, `golangci-lint run`, `go test ./...`,
   `CGO_ENABLED=0 go build ./cmd/previewd`.
 
@@ -62,3 +64,19 @@ Ask before adding anything else.
 
 - One feature per branch and pull request; keep `main` green.
 - Commit messages: imperative, short subject, body explains why.
+
+## Trust boundary
+
+The repository being previewed is untrusted. Anything it controls
+(`.preview/compose.yml`, Dockerfiles, build context) must not reach the host
+or previewd's secrets:
+
+- `spec.LoadConfig` reads files through `os.OpenRoot` and rejects paths that
+  leave the checkout (`include`, `extends.file`, absolute or `..` env_file /
+  build paths, variables in paths).
+- `backend/compose` runs `docker compose config` with an explicit, minimal
+  environment (`compose.FilterEnv`) and an empty `--env-file`, validates the
+  normalised model against an allowlist (`policy.go`), and runs `up` on the
+  validated, generated file. Extend the allowlist deliberately, with a test.
+- Only the exposed service joins the shared proxy network; Caddy's Admin API
+  is a unix socket, never a TCP port on a shared network.
