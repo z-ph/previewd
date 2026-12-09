@@ -159,8 +159,8 @@ func TestParseConfigRejectsFileReadingKeys(t *testing.T) {
 
 func TestParseConfigDocumentMarkers(t *testing.T) {
 	for name, y := range map[string]string{
-		"leading marker":       "---\n" + pathsHead,
-		"empty trailing doc":   pathsHead + "---\n",
+		"leading marker": "---\n" + pathsHead,
+
 		"explicit end":         pathsHead + "...\n",
 		"version key":          "version: '3.9'\n" + pathsHead,
 		"extension in service": pathsHead + "    x-note: hi\n",
@@ -169,7 +169,21 @@ func TestParseConfigDocumentMarkers(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := ParseConfig([]byte(pathsHead + "---\n: [\n")); err == nil {
-		t.Error("broken second document accepted")
+	for name, y := range map[string]string{
+		"broken second document":  pathsHead + "---\n: [\n",
+		"empty trailing document": pathsHead + "---\n",
+		"null second document":    pathsHead + "--- !!null\n",
+		"tagged null document":    pathsHead + "--- !!null ''\n",
+	} {
+		var verr *ValidationError
+		if _, err := ParseConfig([]byte(y)); !errors.As(err, &verr) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	// The typed decode ignores unknown keys; the key check must not let a
+	// file it cannot decode pass (compose's !reset drops x-junk later).
+	junk := pathsHead + "    label_file: /etc/hostname\nx-junk: !reset {a: !!binary \"%%%\"}\n"
+	if _, err := ParseConfig([]byte(junk)); err == nil || !strings.Contains(err.Error(), "invalid YAML") {
+		t.Errorf("undecodable extension: err = %v", err)
 	}
 }

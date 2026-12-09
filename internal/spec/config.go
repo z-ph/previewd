@@ -270,18 +270,15 @@ func singleDocument(data []byte) (*yaml.Node, error) {
 		}
 		return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
 	}
-	for {
-		var extra yaml.Node
-		err := dec.Decode(&extra)
-		if errors.Is(err, io.EOF) {
-			return &doc, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
-		}
-		if len(extra.Content) > 0 && extra.Content[0].Tag != "!!null" {
-			return nil, errors.New("multiple YAML documents (---) are not supported")
-		}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return &doc, nil
+	case err != nil:
+		return nil, fmt.Errorf("invalid YAML: %s", yamlMessage(err))
+	default:
+		// Any further document, whatever its content or tag, is rejected.
+		return nil, errors.New("multiple YAML documents (---) are not supported")
 	}
 }
 
@@ -291,7 +288,9 @@ func singleDocument(data []byte) (*yaml.Node, error) {
 func checkKeys(doc *yaml.Node) []string {
 	var top map[string]any
 	if err := doc.Decode(&top); err != nil {
-		return nil // reported by the typed decode
+		// The typed decode skips unknown keys, so it can succeed where this
+		// fails; never let an undecodable file through unchecked.
+		return []string{"invalid YAML: " + yamlMessage(err)}
 	}
 	var problems []string
 	addf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
