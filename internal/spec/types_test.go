@@ -94,12 +94,28 @@ func TestPullRequestWanted(t *testing.T) {
 }
 
 func TestStatusValid(t *testing.T) {
-	for _, s := range []Status{StatusDeploying, StatusReady, StatusFailed, StatusDeleting} {
+	for _, s := range []Status{StatusDeploying, StatusReady, StatusFailed, StatusDeleting, StatusBlocked} {
 		if !s.Valid() {
 			t.Errorf("%q not valid", s)
 		}
 	}
 	if Status("bogus").Valid() {
 		t.Error("bogus status valid")
+	}
+}
+
+func TestFromFork(t *testing.T) {
+	base := Repo{"z-ph", "previewd"}
+	pr := PullRequest{Ref: PRRef{Repo: base, Number: 1}, HeadRepo: Repo{"Z-PH", "PreviewD"}}
+	if pr.FromFork() {
+		t.Fatal("same repository (different case) reported as fork")
+	}
+	pr.HeadRepo = Repo{"mallory", "previewd"}
+	if !pr.FromFork() {
+		t.Fatal("fork not detected")
+	}
+	pr.HeadRepo = Repo{}
+	if !pr.FromFork() {
+		t.Fatal("deleted head repository must count as fork")
 	}
 }
