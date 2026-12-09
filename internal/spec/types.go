@@ -1,6 +1,8 @@
 package spec
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -35,18 +37,36 @@ type PRRef struct {
 func (p PRRef) String() string { return p.Repo.String() + "#" + strconv.Itoa(p.Number) }
 
 // Project returns the compose project name for the pull request:
-// "<owner>-<repo>-pr-<n>", lower-cased and restricted to the characters
-// compose accepts ([a-z0-9_-], starting with a letter or digit).
+// "<owner>-<repo>-<hash>-pr-<n>", lower-cased and restricted to the
+// characters compose accepts ([a-z0-9-]). The readable part is lossy
+// ("foo-bar/baz" and "foo/bar-baz" read the same), so it carries a short hash
+// of the repository's identity.
 func (p PRRef) Project() string {
-	return sanitize(p.Repo.Owner+"-"+p.Repo.Name, '-', 200) + "-pr-" + strconv.Itoa(p.Number)
+	return sanitize(p.Repo.Owner+"-"+p.Repo.Name, '-', 180) + "-" + p.Repo.hash() + "-pr-" + strconv.Itoa(p.Number)
 }
 
-// Host returns the preview host name "pr-<n>-<repo>.<domain>". The first DNS
-// label is limited to 63 characters, so long repository names are truncated.
+// Host returns the preview host name "pr-<n>-<repo>-<hash>.<domain>", where
+// hash identifies the repository including its owner, so alice/app#1 and
+// bob/app#1 get different hosts. The first DNS label is limited to 63
+// characters, so long repository names are truncated.
 func (p PRRef) Host(domain string) string {
 	prefix := "pr-" + strconv.Itoa(p.Number) + "-"
-	label := prefix + sanitize(p.Repo.Name, '-', 63-len(prefix))
-	return strings.TrimRight(label, "-") + "." + strings.Trim(strings.ToLower(domain), ".")
+	suffix := "-" + p.Repo.hash()
+	name := sanitize(p.Repo.Name, '-', 63-len(prefix)-len(suffix))
+	return prefix + name + suffix + "." + NormalizeHost(domain)
+}
+
+// NormalizeHost lower-cases a host name and strips a trailing dot, the form
+// previewd stores and compares hosts in.
+func NormalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+// hash is a short, stable identifier of the repository. GitHub owner and
+// repository names are case-insensitive, so it hashes the lower-cased name.
+func (r Repo) hash() string {
+	sum := sha256.Sum256([]byte(strings.ToLower(r.String())))
+	return hex.EncodeToString(sum[:4])
 }
 
 // sanitize lower-cases s, maps every character outside [a-z0-9] to sep,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -93,7 +94,7 @@ func TestListAndHasHost(t *testing.T) {
 		{Repo: spec.Repo{Owner: "o", Name: "a"}, Number: 10},
 		{Repo: spec.Repo{Owner: "o", Name: "a"}, Number: 9},
 	} {
-		if _, err := s.Put(ctx, spec.Preview{Ref: r, Status: spec.StatusReady, Host: r.Host("example.com")}); err != nil {
+		if _, err := s.Put(ctx, spec.Preview{Ref: r, Status: spec.StatusReady, Host: fmt.Sprintf("pr-%d-%s.example.com", r.Number, r.Repo.Name)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -116,6 +117,7 @@ func TestListAndHasHost(t *testing.T) {
 		"":                    false,
 		"evil.example.com":    false,
 		"pr-10-a.example.com": true,
+		"PR-9-A.Example.com.": true,
 	} {
 		if ok, err := s.HasHost(ctx, host); err != nil || ok != want {
 			t.Errorf("HasHost(%q) = %v, %v; want %v", host, ok, err, want)
@@ -210,5 +212,32 @@ func TestConcurrentPuts(t *testing.T) {
 	wg.Wait()
 	if list, err := s.List(ctx); err != nil || len(list) != 20 {
 		t.Fatalf("list: %d, %v", len(list), err)
+	}
+}
+
+func TestHostIsUniqueAndNormalised(t *testing.T) {
+	ctx := context.Background()
+	s := open(t, ":memory:")
+	other := spec.PRRef{Repo: ref.Repo, Number: ref.Number + 1}
+
+	p, err := s.Put(ctx, spec.Preview{Ref: ref, Status: spec.StatusReady, Host: "PR-7-App.Example.com."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Host != "pr-7-app.example.com" {
+		t.Fatalf("stored host %q", p.Host)
+	}
+	if _, err := s.Put(ctx, spec.Preview{Ref: other, Status: spec.StatusReady, Host: "pr-7-app.example.com"}); err == nil {
+		t.Fatal("two previews got the same host")
+	}
+	// Empty hosts are not unique.
+	for _, r := range []spec.PRRef{other, {Repo: ref.Repo, Number: 99}} {
+		if _, err := s.Put(ctx, spec.Preview{Ref: r, Status: spec.StatusDeploying}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Re-putting the same preview with its own host is fine.
+	if _, err := s.Put(ctx, p); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -34,6 +34,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// Take the write lock when a transaction starts, so a read-then-write
+	// transaction cannot fail half-way with SQLITE_BUSY on lock upgrade.
+	q.Set("_txlock", "immediate")
 	if path != ":memory:" {
 		q.Add("_pragma", "journal_mode(WAL)")
 	}
@@ -43,6 +46,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 	// One connection serialises writers (no SQLITE_BUSY) and keeps a
 	// ":memory:" database alive; previewd's load is a few writes a minute.
+	// The price: a goroutine that holds the connection (open *sql.Rows or
+	// *sql.Tx) and then issues another query on s.db deadlocks. Methods
+	// here never nest queries; keep it that way.
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
@@ -77,7 +83,7 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL,
 		PRIMARY KEY (owner, repo, number)
 	);
-	CREATE INDEX previews_host ON previews (host);`,
+	CREATE UNIQUE INDEX previews_host ON previews (host) WHERE host != '';`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -141,13 +147,15 @@ func (s *Store) Get(ctx context.Context, ref spec.PRRef) (spec.Preview, error) {
 	return p, nil
 }
 
-// Put inserts or replaces the preview for p.Ref. CreatedAt is kept from the
+// Put inserts or replaces the preview for p.Ref. Hosts are stored
+// normalised (spec.NormalizeHost) and must be unique across previews. CreatedAt is kept from the
 // existing row (or set to now on insert); UpdatedAt is always set to now. It
 // returns the preview as stored.
 func (s *Store) Put(ctx context.Context, p spec.Preview) (spec.Preview, error) {
 	if !p.Status.Valid() {
 		return spec.Preview{}, fmt.Errorf("put %v: invalid status %q", p.Ref, p.Status)
 	}
+	p.Host = spec.NormalizeHost(p.Host)
 	now := s.now().UTC().Truncate(time.Millisecond)
 	row := s.db.QueryRowContext(ctx, `
 		INSERT INTO previews (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -197,9 +205,11 @@ func (s *Store) List(ctx context.Context) ([]spec.Preview, error) {
 	return out, nil
 }
 
-// HasHost reports whether some preview owns host. Caddy's on-demand TLS asks
+// HasHost reports whether some preview owns host (compared after
+// spec.NormalizeHost). Caddy's on-demand TLS asks
 // this before issuing a certificate, so only known hosts get one.
 func (s *Store) HasHost(ctx context.Context, host string) (bool, error) {
+	host = spec.NormalizeHost(host)
 	if host == "" {
 		return false, nil
 	}

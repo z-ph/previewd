@@ -9,10 +9,12 @@ spec  <-  store / github / backend/* / proxy/*  <-  reconcile  <-  server  <-  c
 ```
 
 - `internal/spec` is the bottom layer: core types (Preview, Event, Endpoint) and
-  `.preview/compose.yml` parsing. It imports no other previewd package.
+  `.preview/compose.yml` parsing. It imports the standard library and the YAML
+  parser only (strict allowlist).
 - Adapters (`store`, `github`, `backend/...`, `proxy/...`) import `spec` only. A
   backend implementation may also import `internal/backend` (its interface), a proxy
-  implementation `internal/proxy`. Adapters never import each other.
+  implementation `internal/proxy`. Adapters never import each other, `cmd`, or
+  the `fake` implementations.
 - `reconcile` orchestrates adapters through their interfaces. It never imports
   `server` or `cmd`.
 - `server` is HTTP only. `cmd/previewd` is the only place that wires concrete

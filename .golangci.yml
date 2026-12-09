@@ -16,14 +16,12 @@ linters:
     depguard:
       rules:
         spec:
+          # Bottom layer: standard library and the YAML parser only.
+          list-mode: strict
           files: ["**/internal/spec/**"]
-          deny:
-            - { pkg: github.com/z-ph/previewd/internal/store, desc: "spec is the bottom layer" }
-            - { pkg: github.com/z-ph/previewd/internal/github, desc: "spec is the bottom layer" }
-            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "spec is the bottom layer" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "spec is the bottom layer" }
-            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "spec is the bottom layer" }
-            - { pkg: github.com/z-ph/previewd/internal/server, desc: "spec is the bottom layer" }
+          allow:
+            - $gostd
+            - go.yaml.in/yaml/v3
         store:
           files: ["**/internal/store/**"]
           deny:
@@ -32,6 +30,7 @@ linters:
             - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
         github:
           files: ["**/internal/github/**"]
           deny:
@@ -40,6 +39,7 @@ linters:
             - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
         backend:
           files: ["**/internal/backend/**"]
           deny:
@@ -48,6 +48,7 @@ linters:
             - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
         proxy:
           files: ["**/internal/proxy/**"]
           deny:
@@ -56,6 +57,12 @@ linters:
             - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
+            - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
+        no-fakes-in-implementations:
+          files: ["**/internal/backend/compose/**", "**/internal/proxy/caddy/**"]
+          deny:
+            - { pkg: github.com/z-ph/previewd/internal/backend/fake, desc: "fakes are for tests of the layers above" }
+            - { pkg: github.com/z-ph/previewd/internal/proxy/fake, desc: "fakes are for tests of the layers above" }
         reconcile:
           files: ["**/internal/reconcile/**"]
           deny:

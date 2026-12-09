@@ -174,15 +174,79 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestLoadConfigReadError(t *testing.T) {
+func TestLoadConfigNotRegular(t *testing.T) {
 	dir := t.TempDir()
-	// A directory where the file should be: open succeeds, read fails.
 	if err := os.MkdirAll(filepath.Join(dir, ConfigPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadConfig(dir)
 	var verr *ValidationError
-	if err == nil || errors.As(err, &verr) {
-		t.Fatalf("err = %v, want a plain I/O error", err)
+	if !errors.As(err, &verr) || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoadConfigSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, []byte("token: s3cr3t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("file link escaping", func(t *testing.T) {
+		dir := t.TempDir()
+		mkdir(t, filepath.Join(dir, ".preview"))
+		if err := os.Symlink(secret, filepath.Join(dir, ConfigPath)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadConfig(dir)
+		var verr *ValidationError
+		if !errors.As(err, &verr) || strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), outside) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("directory link escaping", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(outside, "d", "compose.yml"), validConfig)
+		if err := os.Symlink(filepath.Join(outside, "d"), filepath.Join(dir, ".preview")); err != nil {
+			t.Fatal(err)
+		}
+		var verr *ValidationError
+		if _, err := LoadConfig(dir); !errors.As(err, &verr) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("link inside repository", func(t *testing.T) {
+		dir := t.TempDir()
+		mkdir(t, filepath.Join(dir, ".preview"))
+		writeFile(t, filepath.Join(dir, "compose.yml"), validConfig)
+		if err := os.Symlink("../compose.yml", filepath.Join(dir, ConfigPath)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(dir); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestLoadConfigMissingDir(t *testing.T) {
+	var verr *ValidationError
+	if _, err := LoadConfig(filepath.Join(t.TempDir(), "nope")); err == nil || errors.As(err, &verr) {
+		t.Fatalf("err = %v, want a plain error", err)
+	}
+}
+
+func mkdir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	mkdir(t, filepath.Dir(path))
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

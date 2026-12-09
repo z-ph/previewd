@@ -55,15 +55,26 @@ func (e *ValidationError) Error() string {
 }
 
 // LoadConfig reads and validates ConfigPath under the repository root dir.
+// The repository is untrusted: symbolic links may not lead outside dir, and
+// the file must be a regular file.
 func LoadConfig(dir string) (*Config, error) {
-	f, err := os.Open(filepath.Join(dir, ConfigPath))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.FromSlash(ConfigPath))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, &ValidationError{Problems: []string{"file not found in the pull request branch"}}
 		}
-		return nil, err
+		// Escaping links and other path errors: do not echo the target.
+		return nil, &ValidationError{Problems: []string{"cannot be opened inside the repository (symbolic links must stay inside it)"}}
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, &ValidationError{Problems: []string{"must be a regular file"}}
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigSize+1))
 	if err != nil {
 		return nil, err
