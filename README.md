@@ -4,7 +4,9 @@ Pull-request preview environments on a single Docker host.
 
 Label a pull request `preview` and previewd builds it with Docker Compose from the
 `.preview/compose.yml` in that branch, puts it behind Caddy with an automatic
-certificate at `https://pr-<n>-<repo>.<your-domain>`, and posts the address as a
+certificate at `https://pr-<n>-<repo>-<hash>.<your-domain>` (`<hash>` is a short
+hash of `owner/repo`, so same-named repositories of different owners do not
+clash), and posts the address as a
 comment on the pull request. Pushing new commits updates the preview; removing the
 label, closing or merging the pull request deletes it.
 
