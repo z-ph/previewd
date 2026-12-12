@@ -1,0 +1,91 @@
+# previewd and the Caddy it drives. Settings come from .env next to this file;
+# install.sh creates it. See docs/install.md and docs/configuration.md.
+name: previewd
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  previewd:
+    <<: *service
+    image: previewd:local
+    build:
+      context: ..
+      args:
+        VERSION: ${VERSION:-dev}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    env_file: .env
+    environment:
+      # Fixed by this file: the networks and volumes below depend on them.
+      PREVIEWD_DATA_DIR: /var/lib/previewd
+      PREVIEWD_CADDY_ADMIN: unix:///run/caddy/admin.sock
+      PREVIEWD_NETWORK: previewd
+      PREVIEWD_LISTEN: ":8080"
+      PREVIEWD_INTERNAL_LISTEN: ":8081"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/var/lib/previewd
+      - caddy-admin:/run/caddy
+    # Never add the previews network here: it would expose the internal API.
+    networks: [control]
+    depends_on:
+      # A new Caddy may have lost the routes; previewd adds them on start.
+      caddy: {condition: service_healthy, restart: true}
+      guard: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/healthz"]
+      start_period: 30s
+      start_interval: 1s
+
+  caddy:
+    <<: *service
+    image: caddy:2.11-alpine
+    command: [/bin/sh, /etc/caddy/start.sh]
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+      WEBHOOK_HOST: ${WEBHOOK_HOST:?set WEBHOOK_HOST in deploy/.env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+      - caddy-admin:/run/caddy
+    networks: [control, previews]
+    healthcheck:
+      test: [CMD, test, -S, /run/caddy/admin.sock]
+      start_period: 30s
+      start_interval: 1s
+
+  guard:
+    <<: *service
+    image: previewd:local # built above
+    pull_policy: never
+    entrypoint: [/usr/local/bin/previewd-guard]
+    command: [run]
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      BLOCK_CIDRS: ${BLOCK_CIDRS-169.254.0.0/16 100.100.100.200/32}
+    healthcheck:
+      test: [CMD, previewd-guard, check]
+      start_period: 30s
+      start_interval: 1s
+
+networks:
+  # Caddy and previewd only.
+  control:
+  # Caddy and the exposed service of every preview.
+  previews:
+    name: previewd
+
+volumes:
+  data:
+  caddy-admin:
+  caddy-config:
+  caddy-data:

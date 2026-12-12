@@ -1,0 +1,35 @@
+# Base configuration of the Caddy that previewd drives. previewd adds one
+# route per preview to the server named "previewd" through the Admin API.
+# {$NAME} values come from .env; see docs/configuration.md.
+{
+	# Only previewd shares the volume this socket lives in.
+	admin unix//run/caddy/admin.sock|0660
+
+	email {$ACME_EMAIL}
+
+	# Certificates are issued only for hosts of existing previews.
+	on_demand_tls {
+		ask http://previewd:8081/internal/caddy-ask
+	}
+
+	servers :443 {
+		name previewd
+	}
+}
+
+# GitHub delivers webhooks here. Nothing else of previewd is public.
+https://{$WEBHOOK_HOST} {
+	handle /webhook {
+		reverse_proxy previewd:8080
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Preview hosts. The site has no handlers of its own.
+https:// {
+	tls {
+		on_demand
+	}
+}

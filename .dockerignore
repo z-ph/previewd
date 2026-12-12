@@ -3,3 +3,5 @@
 .claude
 bin
 dist
+**/.env
+**/node_modules

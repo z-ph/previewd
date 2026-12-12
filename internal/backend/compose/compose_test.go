@@ -145,7 +145,7 @@ func TestUp(t *testing.T) {
 	if want := Alias(ref.Project(), "web") + ":3000"; upstream != want {
 		t.Fatalf("upstream = %q, want %q", upstream, want)
 	}
-	if got, want := r.verbs(), []string{"config", "network inspect", "up", "ps", "network connect", "exec"}; !reflect.DeepEqual(got, want) {
+	if got, want := r.verbs(), []string{"config", "network inspect", "up", "ps", "network connect", "exec", "image prune"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
 
@@ -319,6 +319,32 @@ func TestUpCanceled(t *testing.T) {
 	var cerr *CommandError
 	if !errors.As(err, &cerr) {
 		t.Fatalf("err = %T", err)
+	}
+}
+
+// Replaced images of the project are deleted; a failure to do so is not a
+// failed deployment.
+func TestPruneImages(t *testing.T) {
+	dir := t.TempDir()
+	r := &fakeRunner{answers: map[string]func(Command) error{
+		"config":      configAnswer(dir),
+		"image prune": func(Command) error { return errors.New("exit status 1") },
+	}}
+	b, _ := newBackend(t, r)
+	ctx := context.Background()
+	if _, err := b.Up(ctx, upRequest(dir, false)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"image", "prune", "--force", "--filter", "label=com.docker.compose.project=" + ref.Project()}
+	if got := r.call("image prune").Args; !reflect.DeepEqual(got, want) {
+		t.Errorf("after up: %q", got)
+	}
+	r.calls = nil
+	if err := b.Down(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.call("image prune").Args; !reflect.DeepEqual(got, want) {
+		t.Errorf("after down: %q", got)
 	}
 }
 

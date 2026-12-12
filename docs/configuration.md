@@ -1,0 +1,38 @@
+# Configuration
+
+All settings are in `deploy/.env`. Run `deploy/install.sh` after a change.
+
+## Required
+
+The installer asks for these, except for the secret, which it generates.
+
+| Variable | Meaning |
+| -------- | ------- |
+| `PREVIEWD_DOMAIN` | Previews live at `https://pr-<n>-<repo>-<hash>.<domain>`. `*.<domain>` must point to the machine. |
+| `PREVIEWD_REPOS` | Comma-separated list of `owner/name`. |
+| `PREVIEWD_GITHUB_TOKEN` | Token with *Contents* read, *Issues* and *Pull requests* read and write. |
+| `PREVIEWD_WEBHOOK_SECRET` | Secret of the GitHub webhook. |
+| `WEBHOOK_HOST` | Host that receives webhooks. Default `previewd.<domain>`. |
+| `ACME_EMAIL` | Address for the certificate authorities, Let's Encrypt and ZeroSSL. |
+
+## Optional
+
+| Variable | Default | Meaning |
+| -------- | ------- | ------- |
+| `PREVIEWD_LABEL` | `preview` | Label that opts a pull request in. |
+| `PREVIEWD_ALLOW_FORKS` | `false` | Deploy the fork commit that a person approved by adding the label. To approve a newer commit, remove the label and add it again. |
+| `PREVIEWD_MAX_PREVIEWS` | `20` | Previews that may exist at once. |
+| `PREVIEWD_MAX_DEPLOYS` | `2` | Deployments that may run at once. |
+| `PREVIEWD_SERVICE_MEMORY` | `1g` | Memory limit of each service. |
+| `PREVIEWD_SERVICE_CPUS` | `1` | CPU limit of each service. |
+| `PREVIEWD_GITHUB_API` | `https://api.github.com` | REST API of a GitHub Enterprise server. |
+| `BLOCK_CIDRS` | `169.254.0.0/16 100.100.100.200/32` | IPv4 ranges that no container on the machine may reach, except for DNS, separated by spaces. It does not cover services of the machine itself, see [Security](install.md#security). Empty turns the guard off. Do not list ranges that Docker uses for its own networks. |
+| `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | Ports on the machine. Change them only [behind a tunnel or another proxy](tunnel.md). |
+| `GOPROXY` | `https://proxy.golang.org,direct` | Go module proxy for building the image. |
+
+`deploy/docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_CADDY_ADMIN`,
+`PREVIEWD_NETWORK`, `PREVIEWD_LISTEN` and `PREVIEWD_INTERNAL_LISTEN`. They matter only if
+you run the binary without that file; `previewd help` describes them.
+
+An unknown variable that starts with `PREVIEWD_` is an error, because it is
+usually a typo.

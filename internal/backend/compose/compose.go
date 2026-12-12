@@ -202,7 +202,15 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 			return "", fmt.Errorf("init: %w", err)
 		}
 	}
+	b.pruneImages(ctx, req.Ref, state)
 	return fmt.Sprintf("%s:%d", alias, req.Config.Expose.Port), nil
+}
+
+// pruneImages deletes the project's untagged images: every rebuild leaves
+// the previous one behind. It only frees disk space, so a failure does not
+// fail the caller; the next Up or Down tries again.
+func (b *Backend) pruneImages(ctx context.Context, ref spec.PRRef, dir string) {
+	_ = b.run(ctx, dir, nil, false, "image", "prune", "--force", "--filter", "label=com.docker.compose.project="+ref.Project())
 }
 
 // connect attaches the containers of the exposed service to the shared proxy
@@ -279,6 +287,7 @@ func (b *Backend) Down(ctx context.Context, ref spec.PRRef) error {
 	if err := b.run(ctx, dir, nil, false, args...); err != nil {
 		return err
 	}
+	b.pruneImages(ctx, ref, dir)
 	return os.RemoveAll(b.stateDir(ref))
 }
 

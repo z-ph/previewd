@@ -57,6 +57,8 @@ Ask before adding anything else.
   `integration` build tag and are not run by default CI (CI only vets them).
   Run them with `test/integration/run.sh` (honours `DOCKER_HOST`); it
   creates and removes everything it needs, all named after a run id.
+- `test/deploy.sh` runs the installer for real and checks what it exposes. CI
+  runs it; locally it needs free ports and no installed previewd.
 - Before pushing: `go vet ./...`, `golangci-lint run`, `go test ./...`,
   `CGO_ENABLED=0 go build ./cmd/previewd`.
 
@@ -87,6 +89,9 @@ or previewd's secrets:
   approved by adding the label. Labels added by bots approve nothing.
 - `server.Internal` lists private repositories and answers Caddy's certificate
   question. Never route it from the internet or put it on the preview network.
+- `deploy/`: previewd never joins the previews network, only `/webhook` is
+  routed to it, and the `guard` service keeps containers away from cloud
+  metadata addresses.
 - Build output shown on pull requests goes through `codeBlock` and `redact`.
   Errors about the host (`stepError.internal`) stay in the log.
 - Archive links are pre-signed: never put one in an error or a log, and never
