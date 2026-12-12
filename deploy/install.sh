@@ -50,6 +50,8 @@ ask WEBHOOK_HOST "Host that receives GitHub webhooks" "previewd.$domain"
 
 VERSION="$(git -C .. describe --tags --always --dirty 2>/dev/null || echo unknown)"
 export VERSION
+# Their timestamps would make every build a new image and restart previewd.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 docker compose up --detach --build --wait --remove-orphans
 if docker compose exec -T caddy sh /etc/caddy/start.sh changed 2>/dev/null; then
   docker compose restart caddy # restarts previewd too
