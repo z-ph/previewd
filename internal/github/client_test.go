@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,10 +122,9 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.comments[f.nextID] = map[string]any{"body": req["body"], "login": "previewd-bot"}
 		writeJSON(map[string]any{"id": f.nextID})
 	case r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/comments/"):
-		var id int64
-		fmt.Sscanf(strings.TrimPrefix(r.URL.Path, "/repos/o/r/issues/comments/"), "%d", &id)
+		id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/repos/o/r/issues/comments/"), 10, 64)
 		c, ok := f.comments[id]
-		if !ok {
+		if err != nil || !ok {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
