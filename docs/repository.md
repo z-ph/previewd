@@ -111,7 +111,7 @@ The comment on the pull request names everything it refuses.
 | `ports`, `network_mode`, external networks | Only `x-preview.expose` is public. Services reach each other by name. |
 | Host directories in `volumes` | Named volumes, or copy the files in the Dockerfile. |
 | `privileged`, `cap_add`, `devices`, `security_opt` | Not available. |
-| `container_name`, custom names for networks and volumes | Remove them: every preview needs its own. |
+| `container_name`, `hostname`, custom names for networks and volumes | Remove them: every preview needs its own. Services reach each other by service name. |
 | `include`, `configs`, `secrets`, `extends` from other files | Put everything into the one file. |
 | `mem_limit`, `cpus`, `deploy` | The operator sets the limits. |
 | Paths outside the repository | Keep build contexts and `env_file` in the repository. |

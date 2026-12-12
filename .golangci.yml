@@ -12,7 +12,7 @@ linters:
     - unconvert
   settings:
     # Dependency direction (see AGENTS.md):
-    #   spec <- store / github / backend/* / proxy/* <- reconcile <- server <- cmd
+    #   spec <- store / github / backend/* <- reconcile <- server <- cmd
     depguard:
       rules:
         spec:
@@ -27,7 +27,6 @@ linters:
           deny:
             - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
             - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
@@ -36,7 +35,6 @@ linters:
           deny:
             - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
             - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
@@ -45,24 +43,13 @@ linters:
           deny:
             - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
-            - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
-            - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
-        proxy:
-          files: ["**/internal/proxy/**"]
-          deny:
-            - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
             - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
         no-fakes-in-implementations:
-          files: ["**/internal/backend/compose/**", "**/internal/proxy/caddy/**"]
+          files: ["**/internal/backend/compose/**"]
           deny:
             - { pkg: github.com/z-ph/previewd/internal/backend/fake, desc: "fakes are for tests of the layers above" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy/fake, desc: "fakes are for tests of the layers above" }
         reconcile:
           files: ["**/internal/reconcile/**"]
           deny:
@@ -72,7 +59,6 @@ linters:
           files: ["**/internal/reconcile/**", "**/internal/server/**", "!$test"]
           deny:
             - { pkg: github.com/z-ph/previewd/internal/backend/compose, desc: "use the backend.Backend interface; only cmd picks implementations" }
-            - { pkg: github.com/z-ph/previewd/internal/proxy/caddy, desc: "use the proxy.Proxy interface; only cmd picks implementations" }
         server:
           files: ["**/internal/server/**"]
           deny:

@@ -244,7 +244,7 @@ func sortedKeys(m model) []string {
 
 // prepare validates the normalised model of the checkout in dir and turns it
 // into the file previewd runs: the same model with resource limits on every
-// service. The exposed service joins the shared proxy network only after
+// service. The exposed service joins the shared network only after
 // `up`, through `docker network connect` with a previewd-chosen alias (see
 // Backend.Up), so nothing in the file can claim a name on that network.
 func prepare(normalized []byte, project, dir string, expose spec.Endpoint, limits Limits) ([]byte, error) {
@@ -276,7 +276,7 @@ func prepare(normalized []byte, project, dir string, expose spec.Endpoint, limit
 	return json.MarshalIndent(m, "", "  ")
 }
 
-// Alias is the DNS name of a preview's exposed service on the shared proxy
+// Alias is the DNS name of a preview's exposed service on the shared
 // network: "pv-" and 16 hex digits of a hash of project and service. It is
 // short (DNS labels are limited to 63 characters, project names are not)
 // and cannot be produced by a compose service or container name, all of

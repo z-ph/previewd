@@ -21,7 +21,6 @@ type config struct {
 	label          string
 	allowForks     bool
 	dataDir        string
-	caddyAdmin     string
 	network        string
 	listen         string
 	internalListen string
@@ -77,7 +76,6 @@ func parseConfig(environ []string) (config, error) {
 		webhookSecret:  get("WEBHOOK_SECRET", ""),
 		label:          get("LABEL", "preview"),
 		dataDir:        get("DATA_DIR", "/var/lib/previewd"),
-		caddyAdmin:     get("CADDY_ADMIN", "unix:///run/caddy/admin.sock"),
 		network:        get("NETWORK", "previewd"),
 		listen:         get("LISTEN", ":8080"),
 		internalListen: get("INTERNAL_LISTEN", "127.0.0.1:8081"),

@@ -3,7 +3,7 @@
 //
 // Each deployment first runs `docker compose config` on the repository's
 // file, validates the normalised model against an allowlist (see policy.go),
-// adds resource limits and the proxy network, and runs `up` on that
+// adds resource limits and the shared network, and runs `up` on that
 // generated file, so compose executes exactly what was checked. The docker
 // CLI runs with an explicit, minimal environment and an empty --env-file, so
 // the compose file cannot interpolate previewd's secrets.
@@ -47,7 +47,7 @@ type Options struct {
 	// Env is the complete environment of docker processes. Build it with
 	// FilterEnv(os.Environ()). Nothing else is inherited.
 	Env []string
-	// Network is the shared network the proxy reaches previews on. Only the
+	// Network is the shared network previewd reaches previews on. Only the
 	// exposed service of each preview joins it. Default "previewd".
 	Network string
 	// WaitTimeout bounds how long `up --wait` waits for healthy services.
@@ -213,7 +213,7 @@ func (b *Backend) pruneImages(ctx context.Context, ref spec.PRRef, dir string) {
 	_ = b.run(ctx, dir, nil, false, "image", "prune", "--force", "--filter", "label=com.docker.compose.project="+ref.Project())
 }
 
-// connect attaches the containers of the exposed service to the shared proxy
+// connect attaches the containers of the exposed service to the shared
 // network under Alias. Compose never manages that network, so service names
 // (which compose adds as aliases on every network it attaches) never appear
 // there. Recreated containers are reconnected on every Up.

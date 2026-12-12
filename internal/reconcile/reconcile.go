@@ -1,12 +1,12 @@
 // Package reconcile drives previews from desired state (open pull requests
 // carrying the preview label, in allowed repositories) to actual state
-// (store + backend + proxy).
+// (store + backend). The store also says which container serves which host.
 //
 // Work is queued per pull request, one worker each, so every
 // read-modify-write of a preview row is serialised. Webhooks only enqueue;
 // each pass re-reads the pull request from the API, so it is level-triggered
 // and idempotent. A periodic full pass repairs whatever a lost webhook, a
-// crash or a restarted proxy left behind.
+// crash left behind.
 //
 // Orchestration layer: may import spec and the adapter packages, never server
 // or cmd.
@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/z-ph/previewd/internal/backend"
-	"github.com/z-ph/previewd/internal/proxy"
 	"github.com/z-ph/previewd/internal/spec"
 )
 
@@ -48,7 +47,6 @@ type Options struct {
 	GitHub  GitHub
 	Store   Store
 	Backend backend.Backend
-	Proxy   proxy.Proxy
 
 	// Repos lists the repositories previewd serves. Events of other
 	// repositories are ignored, and their previews torn down. Required.
@@ -94,8 +92,8 @@ type Reconciler struct {
 // New validates o and returns a Reconciler. Call Run to start it.
 func New(o Options) (*Reconciler, error) {
 	switch {
-	case o.GitHub == nil || o.Store == nil || o.Backend == nil || o.Proxy == nil:
-		return nil, errors.New("reconcile: GitHub, Store, Backend and Proxy are required")
+	case o.GitHub == nil || o.Store == nil || o.Backend == nil:
+		return nil, errors.New("reconcile: GitHub, Store and Backend are required")
 	case len(o.Repos) == 0:
 		return nil, errors.New("reconcile: at least one repository is required")
 	case o.Domain == "":

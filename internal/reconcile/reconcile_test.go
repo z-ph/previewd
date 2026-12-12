@@ -14,7 +14,6 @@ import (
 	"github.com/z-ph/previewd/internal/backend"
 	backendfake "github.com/z-ph/previewd/internal/backend/fake"
 	"github.com/z-ph/previewd/internal/github"
-	proxyfake "github.com/z-ph/previewd/internal/proxy/fake"
 	"github.com/z-ph/previewd/internal/spec"
 	"github.com/z-ph/previewd/internal/store"
 )
@@ -150,7 +149,6 @@ type world struct {
 	gh      *fakeGitHub
 	store   *store.Store
 	backend *backendfake.Backend
-	proxy   *proxyfake.Proxy
 	r       *Reconciler
 	opts    Options
 }
@@ -163,10 +161,10 @@ func newWorld(t *testing.T, change func(*Options)) *world {
 	}
 	t.Cleanup(func() { st.Close() })
 	w := &world{
-		t: t, store: st, backend: &backendfake.Backend{}, proxy: &proxyfake.Proxy{},
+		t: t, store: st, backend: &backendfake.Backend{},
 		gh: &fakeGitHub{writers: map[string]bool{"maintainer": true}, prs: map[spec.PRRef]spec.PullRequest{}, compose: composeFile},
 	}
-	w.opts = Options{GitHub: w.gh, Store: st, Backend: w.backend, Proxy: w.proxy,
+	w.opts = Options{GitHub: w.gh, Store: st, Backend: w.backend,
 		Repos: []spec.Repo{repo}, Domain: "example.com", WorkDir: filepath.Join(t.TempDir(), "work")}
 	if change != nil {
 		change(&w.opts)
@@ -239,9 +237,22 @@ func (w *world) wantGone() {
 	if _, ok := w.backend.Get(ref); ok {
 		w.t.Error("backend still runs the preview")
 	}
-	if routes := w.proxy.Routes(); len(routes) != 0 {
-		w.t.Errorf("routes left: %v", routes)
+}
+
+// served returns the upstream of every host that previewd forwards.
+func (w *world) served() map[string]string {
+	w.t.Helper()
+	previews, err := w.store.List(ctx)
+	if err != nil {
+		w.t.Fatal(err)
 	}
+	out := map[string]string{}
+	for _, p := range previews {
+		if p.Upstream != "" {
+			out[p.Host] = p.Upstream
+		}
+	}
+	return out
 }
 
 func (w *world) ups() int {
@@ -276,8 +287,8 @@ func TestLifecycle(t *testing.T) {
 	if p.HeadSHA != sha1 || p.URL != "https://"+host || p.CommentID != 77 || !p.Initialized {
 		t.Fatalf("preview %+v", p)
 	}
-	if got := w.proxy.Routes()[host]; got == "" || got != p.Upstream {
-		t.Fatalf("route %q, upstream %q", got, p.Upstream)
+	if b, _ := w.backend.Get(ref); p.Host != host || p.Upstream == "" || p.Upstream != b.Upstream {
+		t.Fatalf("host %q, upstream %q, want %q", p.Host, p.Upstream, b.Upstream)
 	}
 	w.wantComment("ready", p.URL, short(sha1))
 	if entries, _ := os.ReadDir(w.opts.WorkDir); len(entries) != 0 {
@@ -367,7 +378,7 @@ func TestPermanentFailures(t *testing.T) {
 	}
 }
 
-func TestFailedUpdateKeepsOldRoute(t *testing.T) {
+func TestFailedUpdateKeepsOldVersion(t *testing.T) {
 	w := newWorld(t, nil)
 	w.gh.set(labeled(ref, sha1))
 	w.mustSync(request{})
@@ -377,42 +388,9 @@ func TestFailedUpdateKeepsOldRoute(t *testing.T) {
 		t.Fatal("no error")
 	}
 	w.wantStatus(spec.StatusFailed)
-	host := ref.Host("example.com")
-	if err := w.proxy.RemoveRoute(ctx, host); err != nil { // the proxy restarted
-		t.Fatal(err)
+	if len(w.served()) != 1 {
+		t.Error("the running version is not served any more")
 	}
-	w.mustSync(request{})
-	if w.proxy.Routes()[host] == "" {
-		t.Error("route to the running version not restored")
-	}
-}
-
-func TestRoutingFailure(t *testing.T) {
-	w := newWorld(t, nil)
-	w.gh.compose = composeWithInit
-	w.gh.set(labeled(ref, sha1))
-	w.proxy.AddErr = errors.New("connection refused")
-	if err := w.sync(request{}); err == nil {
-		t.Fatal("no error")
-	}
-	w.wantStatus(spec.StatusFailed)
-	w.wantComment("routing failed: see previewd's log", "tries again by itself")
-	if strings.Contains(w.gh.last(), "refused") {
-		t.Error("comment shows details about the host")
-	}
-	w.proxy.AddErr = nil
-	w.mustSync(request{})
-	w.wantStatus(spec.StatusReady)
-	if b, _ := w.backend.Get(ref); b.Inits != 1 {
-		t.Errorf("init ran %d times", b.Inits)
-	}
-
-	// Restarted proxy with a healthy preview.
-	w.proxy.AddErr = errors.New("connection refused")
-	if err := w.sync(request{}); err == nil {
-		t.Error("route repair failure not reported")
-	}
-	w.wantStatus(spec.StatusReady)
 }
 
 func TestNotRunning(t *testing.T) {
@@ -579,7 +557,7 @@ func TestForks(t *testing.T) {
 	if p := w.wantStatus(spec.StatusBlocked); p.Host != "" || p.Initialized {
 		t.Fatalf("preview %+v", p)
 	}
-	if _, ok := w.backend.Get(ref); ok || len(w.proxy.Routes()) != 0 {
+	if _, ok := w.backend.Get(ref); ok || len(w.served()) != 0 {
 		t.Fatal("resources not released")
 	}
 	w.opts.AllowForks = true
@@ -638,6 +616,9 @@ func TestWithdrawnApprovalStaysWithdrawn(t *testing.T) {
 			w.backend.DownErr = errors.New("boom")
 			if err := w.sync(request{}); err == nil { // a pass without the webhook
 				t.Error("no error")
+			}
+			if len(w.served()) != 0 {
+				t.Error("still served")
 			}
 			w.backend.DownErr = nil
 			w.gh.set(forked(sha1))
@@ -737,32 +718,31 @@ func TestApprovalMeansNothingWithoutFork(t *testing.T) {
 }
 
 func TestDeleteFailureRetries(t *testing.T) {
-	for name, set := range map[string]func(*world, error){
-		"backend": func(w *world, err error) { w.backend.DownErr = err },
-		"proxy":   func(w *world, err error) { w.proxy.RemoveErr = err },
-	} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, func(o *Options) { o.AllowForks = true })
-			w.gh.set(forked(sha1))
-			w.mustSync(approved(sha1))
-			set(w, errors.New("boom"))
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha1))
+	w.mustSync(approved(sha1))
+	w.backend.DownErr = errors.New("boom")
 
-			w.opts.AllowForks = false
-			w.restart()
-			if err := w.sync(request{}); err == nil { // block
-				t.Fatal("no error")
-			}
-			w.gh.set(spec.PullRequest{Ref: ref})
-			if err := w.sync(request{}); err == nil { // teardown
-				t.Fatal("no error")
-			}
-			w.wantStatus(spec.StatusFailed)
-			w.wantComment("delete failed", "tries again by itself")
-			set(w, nil)
-			w.mustSync(request{})
-			w.wantGone()
-		})
+	w.opts.AllowForks = false
+	w.restart()
+	if err := w.sync(request{}); err == nil { // block
+		t.Fatal("no error")
 	}
+	if len(w.served()) != 0 {
+		t.Error("a blocked preview is still served")
+	}
+	w.gh.set(spec.PullRequest{Ref: ref})
+	if err := w.sync(request{}); err == nil { // teardown
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	w.wantComment("delete failed: see previewd's log", "tries again by itself")
+	if strings.Contains(w.gh.last(), "boom") {
+		t.Error("comment shows details about the host")
+	}
+	w.backend.DownErr = nil
+	w.mustSync(request{})
+	w.wantGone()
 }
 
 func TestLimit(t *testing.T) {

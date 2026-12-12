@@ -83,7 +83,7 @@ func TestPutRejectsInvalidStatus(t *testing.T) {
 	}
 }
 
-func TestListAndHasHost(t *testing.T) {
+func TestListAndByHost(t *testing.T) {
 	ctx := context.Background()
 	s := open(t, ":memory:")
 
@@ -120,8 +120,9 @@ func TestListAndHasHost(t *testing.T) {
 		"pr-10-a.example.com": true,
 		"PR-9-A.Example.com.": true,
 	} {
-		if ok, err := s.HasHost(ctx, host); err != nil || ok != want {
-			t.Errorf("HasHost(%q) = %v, %v; want %v", host, ok, err, want)
+		p, err := s.ByHost(ctx, host)
+		if want && (err != nil || p.Host != spec.NormalizeHost(host)) || !want && !errors.Is(err, ErrNotFound) {
+			t.Errorf("ByHost(%q) = %+v, %v; want found = %v", host, p, err, want)
 		}
 	}
 }
@@ -191,8 +192,8 @@ func TestClosedStoreErrors(t *testing.T) {
 	if _, err := s.List(ctx); err == nil {
 		t.Error("List succeeded")
 	}
-	if _, err := s.HasHost(ctx, "x"); err == nil {
-		t.Error("HasHost succeeded")
+	if _, err := s.ByHost(ctx, "x"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("ByHost: %v", err)
 	}
 }
 

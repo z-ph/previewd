@@ -103,7 +103,7 @@ func TestPrepareValid(t *testing.T) {
 			t.Errorf("%s limits: %v %v %v", name, s["mem_limit"], s["cpus"], s["pids_limit"])
 		}
 	}
-	// The file never mentions the shared proxy network: previewd connects
+	// The file never mentions the shared network: previewd connects
 	// the exposed service itself after up.
 	if strings.Contains(string(out), "external") || len(m["networks"].(model)) != 1 {
 		t.Errorf("networks = %v", m["networks"])
@@ -191,6 +191,7 @@ func TestPrepareRejects(t *testing.T) {
 		{"image with build", func(m model) { svc(m, "web")["image"] = "postgres:17" }, "image cannot be combined with build"},
 		{"env_file outside", func(m model) { svc(m, "web")["env_file"] = []any{"/etc/environment"} }, "env_file must be"},
 		{"env_file symlink out", func(m model) { svc(m, "web")["env_file"] = []any{testDir + "/passwd-link"} }, "env_file must be"},
+		{"hostname", func(m model) { svc(m, "web")["hostname"] = "api.github.com" }, `"hostname" is not allowed`},
 		{"label_file", func(m model) { svc(m, "web")["label_file"] = []any{"/etc/hostname"} }, `"label_file" is not allowed`},
 		{"env_file form", func(m model) { svc(m, "web")["env_file"] = "x" }, "env_file has an unexpected form"},
 		{"reserved label", func(m model) { svc(m, "web")["labels"] = model{"com.docker.compose.project": "x"} }, "reserved"},

@@ -6,16 +6,25 @@ auth.method = "token"
 auth.token = "{{ .Envs.FRP_TOKEN }}"
 loginFailExit = false
 
+# For a reverse proxy on the public server.
 [[proxies]]
-name = "previewd-http"
+name = "previewd"
 type = "tcp"
 localIP = "127.0.0.1"
-localPort = 80 # HTTP_PORT
-remotePort = 80
+localPort = 8080 # HTTP_LISTEN
+remotePort = 18080
 
-[[proxies]]
-name = "previewd-https"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 443 # HTTPS_PORT
-remotePort = 443
+# Or, with install.sh --with-caddy, for a public server without one.
+# [[proxies]]
+# name = "previewd-http"
+# type = "tcp"
+# localIP = "127.0.0.1"
+# localPort = 80 # HTTP_PORT
+# remotePort = 80
+#
+# [[proxies]]
+# name = "previewd-https"
+# type = "tcp"
+# localIP = "127.0.0.1"
+# localPort = 443 # HTTPS_PORT
+# remotePort = 443

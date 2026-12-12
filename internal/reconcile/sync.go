@@ -158,18 +158,11 @@ func (r *Reconciler) settled(ctx context.Context, p *spec.Preview, pr spec.PullR
 			}
 			return true, r.fail(ctx, *p, pr, &stepError{what: "the preview stopped running", err: errors.New(stopped(st))})
 		}
-		if err := r.restoreRoute(ctx, *p); err != nil {
-			return false, err
-		}
 		r.comment(ctx, p, r.readyBody(*p, pr))
 		return true, nil
 	case spec.StatusFailed:
 		if p.Retry {
 			return false, nil
-		}
-		// An earlier commit may still be running behind the same host.
-		if err := r.restoreRoute(ctx, *p); err != nil {
-			return false, err
 		}
 		r.comment(ctx, p, r.failedBody(*p, pr))
 		return true, nil
@@ -201,14 +194,6 @@ func stopped(st backend.Status) string {
 		return "no running containers"
 	}
 	return strings.Join(out, ", ")
-}
-
-// restoreRoute re-adds the route, which a restarted proxy has forgotten.
-func (r *Reconciler) restoreRoute(ctx context.Context, p spec.Preview) error {
-	if p.Upstream == "" {
-		return nil
-	}
-	return r.o.Proxy.AddRoute(ctx, p.Host, p.Upstream)
 }
 
 // occupies reports whether a preview holds, or is acquiring, resources.
@@ -245,10 +230,15 @@ func (r *Reconciler) claim(ctx context.Context, p spec.Preview, sha string) (_ s
 // held.
 func (r *Reconciler) block(ctx context.Context, p spec.Preview, pr spec.PullRequest, reason string) error {
 	if occupies(p) {
-		if err := r.release(ctx, p); err != nil {
+		p.Upstream = "" // stop serving it, even if deleting fails
+		var err error
+		if p, err = r.o.Store.Put(ctx, p); err != nil {
+			return err
+		}
+		if err := r.o.Backend.Down(ctx, p.Ref); err != nil {
 			return r.fail(ctx, p, pr, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 		}
-		p.HeadSHA, p.Host, p.URL, p.Upstream, p.Initialized = "", "", "", "", false
+		p.HeadSHA, p.Host, p.URL, p.Initialized = "", "", "", false
 	}
 	if p.Status != spec.StatusBlocked || p.Error != reason {
 		p.Status, p.Error = spec.StatusBlocked, reason
@@ -264,12 +254,13 @@ func (r *Reconciler) block(ctx context.Context, p spec.Preview, pr spec.PullRequ
 // teardown removes a preview that is no longer wanted.
 func (r *Reconciler) teardown(ctx context.Context, p spec.Preview) error {
 	// Deleting may fail and the label may come back before the next attempt.
-	p.Status, p.ApprovedSHA = spec.StatusDeleting, ""
+	// Without an upstream the preview is not served any more.
+	p.Status, p.ApprovedSHA, p.Upstream = spec.StatusDeleting, "", ""
 	p, err := r.o.Store.Put(ctx, p)
 	if err != nil {
 		return err
 	}
-	if err := r.release(ctx, p); err != nil {
+	if err := r.o.Backend.Down(ctx, p.Ref); err != nil {
 		return r.fail(ctx, p, spec.PullRequest{}, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 	}
 	if p.CommentID != 0 {
@@ -281,14 +272,4 @@ func (r *Reconciler) teardown(ctx context.Context, p spec.Preview) error {
 	r.forget(p.Ref)
 	r.log.Info("deleted", "pr", p.Ref.String())
 	return nil
-}
-
-// release removes the route, containers, volumes and images of a preview.
-func (r *Reconciler) release(ctx context.Context, p spec.Preview) error {
-	if p.Host != "" {
-		if err := r.o.Proxy.RemoveRoute(ctx, p.Host); err != nil {
-			return err
-		}
-	}
-	return r.o.Backend.Down(ctx, p.Ref)
 }

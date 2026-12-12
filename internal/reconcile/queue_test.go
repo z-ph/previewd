@@ -149,7 +149,7 @@ func TestRun(t *testing.T) {
 	waitFor(t, func() bool { w.gh.mu.Lock(); defer w.gh.mu.Unlock(); return w.gh.active == 2 })
 	time.Sleep(50 * time.Millisecond)
 	close(w.gh.gate)
-	waitFor(t, func() bool { return len(w.proxy.Routes()) == 4 })
+	waitFor(t, func() bool { return len(w.served()) == 4 })
 	w.gh.mu.Lock()
 	if w.gh.maxSeen != 2 {
 		t.Errorf("%d deployments at once, want 2", w.gh.maxSeen)
@@ -160,8 +160,8 @@ func TestRun(t *testing.T) {
 	waitFor(t, func() bool { _, err := w.store.Get(ctx, ref); return errors.Is(err, store.ErrNotFound) })
 	cancel()
 	<-done
-	if n := len(w.proxy.Routes()); n != 3 {
-		t.Errorf("%d routes left, want 3", n)
+	if n := len(w.served()); n != 3 {
+		t.Errorf("%d previews left, want 3", n)
 	}
 }
 
@@ -179,7 +179,7 @@ func TestLimitIsNotOvershot(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := len(w.proxy.Routes()); n != 3 {
+	if n := len(w.served()); n != 3 {
 		t.Errorf("%d previews, want 3", n)
 	}
 }

@@ -39,13 +39,11 @@ Environment:
   PREVIEWD_ALLOW_FORKS      deploy fork commits that somebody with write access
                             approved with the comment "/preview <commit>" (false)
   PREVIEWD_DATA_DIR         state directory (/var/lib/previewd)
-  PREVIEWD_CADDY_ADMIN      Caddy Admin API (unix:///run/caddy/admin.sock)
-  PREVIEWD_NETWORK          Docker network shared with Caddy (previewd)
-  PREVIEWD_LISTEN           public address: /webhook (:8080)
-  PREVIEWD_INTERNAL_LISTEN  private address: /internal/caddy-ask and
-                            /api/previews (127.0.0.1:8081). If Caddy runs in
-                            another container, listen on a network that only
-                            the two share
+  PREVIEWD_NETWORK          Docker network that previewd reaches the previews
+                            on (previewd)
+  PREVIEWD_LISTEN           address for your reverse proxy: the previews and
+                            /webhook (:8080)
+  PREVIEWD_INTERNAL_LISTEN  private address: /api/previews (127.0.0.1:8081)
   PREVIEWD_MAX_PREVIEWS     previews that may exist at once (20)
   PREVIEWD_MAX_DEPLOYS      deployments that may run at once (2)
   PREVIEWD_SERVICE_MEMORY   memory limit of each service (1g)

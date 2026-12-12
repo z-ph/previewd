@@ -1,83 +1,77 @@
 //go:build integration
 
-// Package integration runs previewd's compose backend and Caddy proxy against
-// a real Docker daemon and a real Caddy. Run it through run.sh, which builds
-// the test image and sets up Caddy, networks and volumes:
+// Package integration runs previewd's compose backend and the forwarding to
+// previews against a real Docker daemon. Run it through run.sh, which builds
+// the test image and sets up the network that the test shares with previews:
 //
 //	test/integration/run.sh
-//
-// Topology (all names carry the run id IT_RUN):
-//
-//	<run>-ingress   network: Caddy + the exposed service of each preview
-//	<run>-internal  network: Caddy + this test (plays previewd; serves "ask")
-//	<run>-admin     volume:  Caddy's Admin API unix socket
 package integration
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/z-ph/previewd/internal/backend"
 	"github.com/z-ph/previewd/internal/backend/compose"
-	"github.com/z-ph/previewd/internal/proxy/caddy"
+	"github.com/z-ph/previewd/internal/server"
 	"github.com/z-ph/previewd/internal/spec"
+	"github.com/z-ph/previewd/internal/store"
 )
 
 const domain = "preview.localhost"
 
 type env struct {
-	run, network, admin, caddyHost, testdata string
+	run, network, runner, testdata string
 }
 
 func loadEnv(t *testing.T) env {
 	t.Helper()
 	e := env{
-		run:       os.Getenv("IT_RUN"),
-		network:   os.Getenv("IT_NETWORK"),
-		admin:     os.Getenv("IT_ADMIN"),
-		caddyHost: os.Getenv("IT_CADDY"),
-		testdata:  os.Getenv("IT_TESTDATA"),
+		run:      os.Getenv("IT_RUN"),
+		network:  os.Getenv("IT_NETWORK"),
+		runner:   os.Getenv("IT_RUNNER"),
+		testdata: os.Getenv("IT_TESTDATA"),
 	}
-	if e.run == "" || e.network == "" || e.admin == "" || e.caddyHost == "" || e.testdata == "" {
+	if e.run == "" || e.network == "" || e.runner == "" || e.testdata == "" {
 		t.Skip("IT_* variables not set; run test/integration/run.sh")
 	}
 	return e
 }
 
-// askServer is Caddy's on-demand TLS permission endpoint, as previewd's
-// /internal/caddy-ask will be: only known hosts get a certificate.
-type askServer struct {
-	mu    sync.Mutex
-	hosts map[string]bool
+// previewd is the public server of previewd with a store of its own.
+type previewd struct {
+	t     *testing.T
+	store *store.Store
+	url   string
 }
 
-func (a *askServer) allow(host string, ok bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.hosts[host] = ok
+func newPreviewd(t *testing.T) previewd {
+	t.Helper()
+	st, err := store.Open(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server.Public([]byte("secret"), st, func(spec.Event) {}, slog.New(slog.DiscardHandler)))
+	t.Cleanup(func() { srv.Close(); st.Close() })
+	return previewd{t, st, srv.URL}
 }
 
-func (a *askServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	ok := a.hosts[r.URL.Query().Get("domain")]
-	a.mu.Unlock()
-	if !ok {
-		http.Error(w, "unknown host", http.StatusNotFound)
+// serve records that upstream serves ref.
+func (p previewd) serve(ref spec.PRRef, upstream string) {
+	p.t.Helper()
+	if _, err := p.store.Put(p.t.Context(), spec.Preview{Ref: ref, Status: spec.StatusReady, Host: ref.Host(domain), Upstream: upstream}); err != nil {
+		p.t.Fatal(err)
 	}
 }
 
@@ -87,72 +81,24 @@ func docker(t *testing.T, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// rootCAs fetches the root of Caddy's internal CA over the admin socket.
-func rootCAs(ctx context.Context, admin string) (*x509.CertPool, error) {
-	sock := strings.TrimPrefix(admin, "unix://")
-	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", sock)
-	}}}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://caddy/pki/ca/local", nil)
-	resp, err := c.Do(req)
+// get fetches path from host.
+func (p previewd) get(host, path string) (int, string) {
+	p.t.Helper()
+	req, _ := http.NewRequestWithContext(p.t.Context(), http.MethodGet, p.url+path, nil)
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	var ca struct {
-		Root string `json:"root_certificate"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&ca); err != nil {
-		return nil, err
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM([]byte(ca.Root)) {
-		return nil, errors.New("no root certificate")
-	}
-	return pool, nil
-}
-
-// get fetches https://host/path through Caddy, verifying the certificate.
-func get(ctx context.Context, e env, host, path string) (int, string, error) {
-	roots, err := rootCAs(ctx, e.admin)
-	if err != nil {
-		return 0, "", fmt.Errorf("root CA: %w", err)
-	}
-	var d net.Dialer
-	c := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: host},
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "tcp", e.caddyHost+":443")
-			},
-		},
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, "", err
+		p.t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	return resp.StatusCode, strings.TrimSpace(string(body)), nil
+	return resp.StatusCode, strings.TrimSpace(string(body))
 }
 
-// eventually retries get until want(body) holds or a minute passes.
-func eventually(t *testing.T, e env, host, path string, want func(int, string) bool) string {
-	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(time.Minute)
-	for {
-		status, body, err := get(ctx, e, host, path)
-		if err == nil && want(status, body) {
-			return body
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET https://%s%s: status %d body %q err %v", host, path, status, body, err)
-		}
-		time.Sleep(time.Second)
+func (p previewd) want(host, path, body string) {
+	p.t.Helper()
+	if status, got := p.get(host, path); status != http.StatusOK || got != body {
+		p.t.Fatalf("GET %s%s: %d %q, want %q", host, path, status, got, body)
 	}
 }
 
@@ -175,15 +121,6 @@ func TestPreviewLifecycle(t *testing.T) {
 		t.Fatalf("docker compose: %v %s", err, out)
 	}
 
-	ask := &askServer{hosts: map[string]bool{}}
-	ln, err := net.Listen("tcp", ":9999")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: ask}
-	go srv.Serve(ln) //nolint:errcheck // closed below
-	t.Cleanup(func() { srv.Close() })
-
 	limits := compose.Limits{Memory: "256m", CPUs: 0.5, PIDs: 256}
 	b, err := compose.New(compose.Options{
 		StateDir: t.TempDir(), Env: compose.FilterEnv(os.Environ()), Network: e.network,
@@ -192,13 +129,7 @@ func TestPreviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := caddy.New(caddy.Options{Admin: e.admin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Check(ctx); err != nil {
-		t.Fatal(err)
-	}
+	p := newPreviewd(t)
 
 	ref := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 1}
 	host := ref.Host(domain)
@@ -219,12 +150,9 @@ func TestPreviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ask.allow(host, true)
-	if err := p.AddRoute(ctx, host, upstream); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, e, host, "/", func(s int, b string) bool { return s == 200 && b == "version-one" })
-	eventually(t, e, host, "/data/seed.txt", func(s int, b string) bool { return s == 200 && b == "seeded" })
+	p.serve(ref, upstream)
+	p.want(host, "/", "version-one")
+	p.want(host, "/data/seed.txt", "seeded")
 	if st, err := b.Status(ctx, ref); err != nil || !st.Running() || len(st.Services) != 3 {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
@@ -241,25 +169,24 @@ func TestPreviewLifecycle(t *testing.T) {
 	}
 	got := strings.Fields(members)
 	sort.Strings(got)
-	want := []string{e.caddyHost, web}
+	want := []string{e.runner, web}
 	sort.Strings(want)
 	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("shared network members = %q, want only Caddy and the exposed service %q", got, want)
+		t.Errorf("shared network members = %q, want only previewd and the exposed service %q", got, want)
 	}
-	for _, probe := range []struct{ from, url string }{
-		{web, "http://" + e.caddyHost + ":2019/config/"},                 // no TCP admin anywhere
-		{web, "http://" + os.Getenv("IT_RUNNER") + ":9999/ask?domain=x"}, // previewd is not reachable
-		{cache, "http://" + e.caddyHost + ":443/"},                       // non-exposed services are not on the shared network
-	} {
-		if out, err := docker(t, "exec", probe.from, "wget", "-T", "3", "-qO-", probe.url); err == nil {
-			t.Errorf("%s reached %s: %q", probe.from, probe.url, out)
-		}
+	if out, err := docker(t, "exec", cache, "ping", "-c", "1", "-W", "3", web); err != nil {
+		t.Errorf("services of a preview do not reach each other: %s", out)
+	}
+	// By address: some resolvers answer every unknown name.
+	addr, err := docker(t, "inspect", "-f", "{{(index .NetworkSettings.Networks \""+e.network+"\").IPAddress}}", e.runner)
+	if err != nil || addr == "" {
+		t.Fatalf("address of the runner: %q %v", addr, err)
+	}
+	if out, err := docker(t, "exec", cache, "ping", "-c", "1", "-W", "3", addr); err == nil {
+		t.Errorf("a service that is not exposed reaches the shared network: %s", out)
 	}
 	if out, _ := docker(t, "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}}", web); out != "268435456 256 500000000" {
 		t.Errorf("limits = %q", out)
-	}
-	if _, _, err := get(ctx, e, ref.Host("other.localhost"), "/"); err == nil {
-		t.Error("Caddy issued a certificate for a host previewd does not know")
 	}
 
 	// 3. Update: new commit, init does not run again, data survives.
@@ -272,13 +199,9 @@ func TestPreviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.AddRoute(ctx, host, upstream2); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, e, host, "/", func(s int, b string) bool { return s == 200 && b == "version-two" })
-	if body := eventually(t, e, host, "/data/seed.txt", func(s int, _ string) bool { return s == 200 }); body != "seeded" {
-		t.Errorf("seed after update = %q, want one line (init must not re-run, volume must survive)", body)
-	}
+	p.serve(ref, upstream2)
+	p.want(host, "/", "version-two")
+	p.want(host, "/data/seed.txt", "seeded") // init must not run again, the volume must survive
 	if members, _ := docker(t, "network", "inspect", "-f", "{{range .Containers}}{{.Name}} {{end}}", e.network); len(strings.Fields(members)) != 2 {
 		t.Errorf("shared network after update: %q", members)
 	}
@@ -287,10 +210,6 @@ func TestPreviewLifecycle(t *testing.T) {
 	if err := b.Down(ctx, ref); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.RemoveRoute(ctx, host); err != nil {
-		t.Fatal(err)
-	}
-	ask.allow(host, false)
 	if st, err := b.Status(ctx, ref); err != nil || len(st.Services) != 0 {
 		t.Errorf("status after down = %+v, %v", st, err)
 	}
@@ -300,8 +219,8 @@ func TestPreviewLifecycle(t *testing.T) {
 	if out, _ := docker(t, "image", "ls", "-q", project+"-web"); out != "" {
 		t.Errorf("built image left: %q", out)
 	}
-	if status, body, err := get(ctx, e, host, "/"); err == nil && strings.Contains(body, "version") {
-		t.Errorf("preview still served after delete: %d %q", status, body)
+	if status, body := p.get(host, "/"); status != http.StatusBadGateway {
+		t.Errorf("after delete: %d %q", status, body)
 	}
 }
 
@@ -324,6 +243,7 @@ func TestPolicyRejectsHostAccess(t *testing.T) {
 		"docker socket":    head + "    volumes: [/var/run/docker.sock:/var/run/docker.sock]\n",
 		"privileged":       head + "    privileged: true\n",
 		"host pid":         head + "    pid: host\n",
+		"hostname":         head + "    hostname: api.github.com\n",
 		"external net":     head + "    networks: [shared]\nnetworks:\n  shared: {name: " + e.network + ", external: true}\n",
 		"second document":  head + "---\nservices:\n  web:\n    env_file: " + hostFile + "\n",
 		"label_file":       head + "    label_file: " + hostFile + "\n",
@@ -390,10 +310,7 @@ func TestImpersonation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := caddy.New(caddy.Options{Admin: e.admin})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newPreviewd(t)
 
 	victim := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 3}
 	attacker := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 4}
@@ -436,7 +353,7 @@ func TestImpersonation(t *testing.T) {
 	if err != nil || victimIP == "" {
 		t.Fatalf("victim IP: %q %v", victimIP, err)
 	}
-	if got := nslookup(t, e.caddyHost, alias); len(got) != 1 || got[0] != victimIP {
+	if got := nslookup(t, e.runner, alias); len(got) != 1 || got[0] != victimIP {
 		t.Errorf("%s resolves to %q on the shared network, want only the victim %s", alias, got, victimIP)
 	}
 	// Compare with the containers on the network instead of expecting no
@@ -445,21 +362,14 @@ func TestImpersonation(t *testing.T) {
 	if err != nil || !strings.Contains(addrs, victimIP+"/") {
 		t.Fatalf("addresses on the shared network: %q %v", addrs, err)
 	}
-	for _, ip := range nslookup(t, e.caddyHost, oldStyle) {
+	for _, ip := range nslookup(t, e.runner, oldStyle) {
 		if strings.Contains(" "+addrs, " "+ip+"/") {
 			t.Errorf("%s resolves to %s on the shared network; service names must not be visible there", oldStyle, ip)
 		}
 	}
 
-	host := victim.Host(domain)
-	if err := p.AddRoute(ctx, host, upstream); err != nil {
-		t.Fatal(err)
-	}
-	ask := &askServer{hosts: map[string]bool{host: true}}
-	srv := &http.Server{Addr: ":9999", Handler: ask}
-	go srv.ListenAndServe() //nolint:errcheck // closed below
-	t.Cleanup(func() { srv.Close(); _ = p.RemoveRoute(context.Background(), host) })
+	p.serve(victim, upstream)
 	for i := 0; i < 5; i++ {
-		eventually(t, e, host, "/", func(s int, b string) bool { return s == 200 && b == "the-victim" })
+		p.want(victim.Host(domain), "/", "the-victim")
 	}
 }

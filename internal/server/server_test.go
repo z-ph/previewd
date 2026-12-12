@@ -38,7 +38,7 @@ func TestWebhook(t *testing.T) {
 		"too large":       {"pull_request", strings.Repeat(" ", maxWebhook+1), false, http.StatusRequestEntityTooLarge, false},
 	} {
 		var got []spec.Event
-		h := Public(secret, func(ev spec.Event) { got = append(got, ev) }, discard)
+		h := Public(secret, emptyStore{}, func(ev spec.Event) { got = append(got, ev) }, discard)
 		mac := hmac.New(sha256.New, secret)
 		mac.Write([]byte(tt.body))
 		if tt.badSig {
@@ -64,67 +64,93 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	return w
 }
 
-func TestPublicHidesInternal(t *testing.T) {
-	h := Public(secret, func(spec.Event) {}, discard)
-	if w := get(h, "/healthz"); w.Code != http.StatusOK {
-		t.Errorf("healthz: %d", w.Code)
+type emptyStore struct{}
+
+func (emptyStore) List(context.Context) ([]spec.Preview, error) { return nil, nil }
+func (emptyStore) ByHost(context.Context, string) (spec.Preview, error) {
+	return spec.Preview{}, store.ErrNotFound
+}
+
+type brokenStore struct{}
+
+func (brokenStore) List(context.Context) ([]spec.Preview, error) { return nil, errors.New("disk") }
+func (brokenStore) ByHost(context.Context, string) (spec.Preview, error) {
+	return spec.Preview{}, errors.New("disk")
+}
+
+func public(st Store) http.Handler { return Public(secret, st, func(spec.Event) {}, discard) }
+
+// openStore returns a store with one preview at pr-7.example.com.
+func openStore(t *testing.T, status spec.Status, upstream string) *store.Store {
+	t.Helper()
+	st, err := store.Open(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/previews", "/internal/caddy-ask?domain=x", "/"} {
-		if w := get(h, path); w.Code != http.StatusNotFound {
-			t.Errorf("%s is public: %d", path, w.Code)
+	t.Cleanup(func() { st.Close() })
+	if _, err := st.Put(t.Context(), spec.Preview{
+		Ref: spec.PRRef{Repo: spec.Repo{Owner: "acme", Name: "app"}, Number: 7}, HeadSHA: "abc",
+		Status: status, Host: "pr-7.example.com", URL: "https://pr-7.example.com", Upstream: upstream,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestPublic(t *testing.T) {
+	h := public(openStore(t, spec.StatusReady, ""))
+	for path, want := range map[string]int{
+		"/healthz":                           http.StatusOK,
+		"/caddy-ask?domain=PR-7.example.com": http.StatusOK,
+		"/caddy-ask?domain=evil.example.com": http.StatusNotFound,
+		"/caddy-ask":                         http.StatusNotFound,
+		"/api/previews":                      http.StatusNotFound,
+		"/webhook":                           http.StatusNotFound,
+		"/":                                  http.StatusNotFound,
+	} {
+		if w := get(h, path); w.Code != want {
+			t.Errorf("%s: %d, want %d", path, w.Code, want)
 		}
 	}
-	if w := get(h, "/webhook"); w.Code != http.StatusMethodNotAllowed {
-		t.Errorf("GET /webhook: %d", w.Code)
+	if w := get(h, "/"); !strings.Contains(w.Body.String(), `"example.com"`) {
+		t.Errorf("the answer does not name the host: %q", w.Body)
 	}
 }
 
 func TestInternal(t *testing.T) {
-	ctx := context.Background()
-	st, err := store.Open(ctx, ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	h := Internal(st, discard)
-	if w := get(h, "/api/previews"); strings.TrimSpace(w.Body.String()) != "[]" {
+	if w := get(Internal(emptyStore{}, discard), "/api/previews"); strings.TrimSpace(w.Body.String()) != "[]" {
 		t.Errorf("empty list: %q", w.Body)
 	}
-	if _, err := st.Put(ctx, spec.Preview{
-		Ref: spec.PRRef{Repo: spec.Repo{Owner: "acme", Name: "app"}, Number: 7}, HeadSHA: "abc",
-		Status: spec.StatusReady, Host: "pr-7.example.com", URL: "https://pr-7.example.com",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	h := Internal(openStore(t, spec.StatusReady, ""), discard)
 	if w := get(h, "/api/previews"); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `"repo":"acme/app","number":7,"sha":"abc","status":"ready","url":"https://pr-7.example.com"`) {
 		t.Errorf("list: %d %s", w.Code, w.Body)
 	}
-	for path, want := range map[string]int{
-		"/healthz": http.StatusOK,
-		"/internal/caddy-ask?domain=PR-7.example.com": http.StatusOK,
-		"/internal/caddy-ask?domain=evil.example.com": http.StatusNotFound,
-		"/internal/caddy-ask":                         http.StatusNotFound,
-		"/webhook":                                    http.StatusNotFound,
-	} {
+	for path, want := range map[string]int{"/healthz": http.StatusOK, "/webhook": http.StatusNotFound} {
 		if w := get(h, path); w.Code != want {
 			t.Errorf("%s: %d, want %d", path, w.Code, want)
 		}
 	}
 }
 
-type brokenStore struct{}
-
-func (brokenStore) List(context.Context) ([]spec.Preview, error) { return nil, errors.New("disk") }
-func (brokenStore) HasHost(context.Context, string) (bool, error) {
-	return true, errors.New("disk")
-}
-
-func TestInternalStoreErrors(t *testing.T) {
-	h := Internal(brokenStore{}, discard)
-	for _, path := range []string{"/api/previews", "/internal/caddy-ask?domain=x"} {
+func TestStoreErrors(t *testing.T) {
+	for path, h := range map[string]http.Handler{
+		"/api/previews":       Internal(brokenStore{}, discard),
+		"/":                   public(brokenStore{}),
+		"/caddy-ask?domain=x": public(askOnly{}),
+	} {
 		if w := get(h, path); w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "disk") {
 			t.Errorf("%s: %d %q", path, w.Code, w.Body)
 		}
 	}
+}
+
+// askOnly fails for every host but the one of the request itself.
+type askOnly struct{ brokenStore }
+
+func (askOnly) ByHost(ctx context.Context, host string) (spec.Preview, error) {
+	if host == "example.com" {
+		return spec.Preview{}, store.ErrNotFound
+	}
+	return brokenStore{}.ByHost(ctx, host)
 }

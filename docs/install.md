@@ -3,10 +3,13 @@
 You need:
 
 - A Linux machine with [Docker Engine](https://docs.docker.com/engine/install/)
-  25 or later and the Compose plugin, and ports 80 and 443 free and open to the
-  internet.
+  25 or later and the Compose plugin.
   Use a machine of its own: previews run code from pull requests.
-  No public address? See [Behind a tunnel](tunnel.md).
+- A reverse proxy with a certificate for `*.preview.example.com`, such as the
+  nginx, Caddy or Traefik you already run. It may be on
+  [another machine](proxy.md#the-proxy-runs-on-another-machine) or
+  [at the other end of a tunnel](tunnel.md). If you have none, previewd brings
+  a Caddy: that needs ports 80 and 443 free and open to the internet.
 - A wildcard DNS record for the previews, such as
   `*.preview.example.com  A  203.0.113.10`.
 - A GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
@@ -18,25 +21,29 @@ You need:
 ```sh
 git clone https://github.com/z-ph/previewd
 cd previewd
-./deploy/install.sh
+./deploy/install.sh                # behind your own reverse proxy
+./deploy/install.sh --with-caddy   # you have none
 ```
 
-The installer asks for the domain, the repositories, the token and an email
-address for the certificate authority, and writes them to `deploy/.env`. It
-builds the image, starts everything, and checks that the webhook address
-answers with a valid certificate. At the end it prints what to enter in GitHub.
+The installer asks for the domain, the repositories and the token, and writes
+them to `deploy/.env`. It builds the image, starts everything, and checks that
+the webhook address answers with a valid certificate. At the end it prints what
+to enter in GitHub.
 
-Continue with [connecting a repository](repository.md).
+1. [Connect your reverse proxy](proxy.md): one rule that sends
+   `*.preview.example.com` to `http://127.0.0.1:8080`. Not needed with
+   `--with-caddy`.
+2. [Connect a repository](repository.md).
 
 ## What runs
 
-`deploy/docker-compose.yml` starts three containers:
+`deploy/docker-compose.yml` starts:
 
 | Container  | What it does |
 | ---------- | ------------ |
-| `previewd` | Listens for webhooks, deploys previews through the Docker socket. Not reachable from previews. |
-| `caddy`    | Owns ports 80 and 443, gets one certificate per preview, forwards requests. |
+| `previewd` | Listens for webhooks, deploys previews through the Docker socket, forwards requests to them. |
 | `guard`    | Keeps every container on this machine away from the cloud metadata addresses (`BLOCK_CIDRS`). |
+| `caddy`    | Only with `--with-caddy`: owns ports 80 and 443 and gets one certificate per preview. |
 
 ## Everyday commands
 
@@ -58,8 +65,9 @@ git pull
 ./deploy/install.sh
 ```
 
-Running previews stay up. The installer keeps the settings in `deploy/.env`.
-After you edit that file or `deploy/caddy/Caddyfile`, run the installer again.
+Previews keep running. They do not answer for the few seconds in which previewd
+restarts. The installer keeps the settings in `deploy/.env`. After you edit that
+file or `deploy/caddy/Caddyfile`, run the installer again.
 
 ## Disk space
 
@@ -83,7 +91,12 @@ docker compose down --volumes --rmi local
 ## Troubleshooting
 
 **The installer cannot reach the webhook address.** The DNS record must point
-to this machine, and ports 80 and 443 must be open in the firewall and in the
+to the reverse proxy. `curl -i http://127.0.0.1:8080/` shows whether previewd
+itself runs: it answers 404 and the host it was asked for. If the public address
+gives the same answer with a wrong host, the proxy does not pass on the `Host`
+header.
+
+With `--with-caddy`, ports 80 and 443 must be open in the firewall and in the
 security group of your cloud. `docker compose logs caddy` shows why a
 certificate was refused. Caddy tries Let's Encrypt first and then ZeroSSL:
 
