@@ -1,0 +1,13 @@
+services:
+  web:
+    build: ../test/integration/testdata/demo
+    volumes: [data:/www/data]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 1s
+      retries: 30
+volumes:
+  data: {}
+x-preview:
+  expose: {service: web, port: 8080}
+  init: {service: web, command: echo seeded >> /www/data/seed.txt}
