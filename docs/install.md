@@ -3,7 +3,9 @@
 You need:
 
 - A Linux machine with [Docker Engine](https://docs.docker.com/engine/install/)
-  25 or later and the Compose plugin.
+  25 or later and the Compose plugin. previewd uses `127.0.0.1:8080`; if that is
+  taken, put another address into `deploy/.env` first, such as
+  `HTTP_LISTEN=127.0.0.1:8090`.
   Use a machine of its own: previews run code from pull requests.
 - A reverse proxy with a certificate for `*.preview.example.com`, such as the
   nginx, Caddy or Traefik you already run. It may be on
@@ -85,7 +87,7 @@ the webhook in GitHub. Then, in `deploy/`:
 ```sh
 docker compose stop guard
 docker compose run --rm --no-deps guard remove
-docker compose down --volumes --rmi local
+docker compose --profile caddy down --volumes --rmi local
 ```
 
 ## Troubleshooting

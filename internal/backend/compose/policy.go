@@ -243,8 +243,8 @@ func sortedKeys(m model) []string {
 }
 
 // prepare validates the normalised model of the checkout in dir and turns it
-// into the file previewd runs: the same model with resource limits on every
-// service. The exposed service joins the shared network only after
+// into the file previewd runs: the same model with resource limits and without
+// raw network access on every service. The exposed service joins the shared network only after
 // `up`, through `docker network connect` with a previewd-chosen alias (see
 // Backend.Up), so nothing in the file can claim a name on that network.
 func prepare(normalized []byte, project, dir string, expose spec.Endpoint, limits Limits) ([]byte, error) {
@@ -272,6 +272,9 @@ func prepare(normalized []byte, project, dir string, expose spec.Endpoint, limit
 		s["mem_limit"] = limits.Memory
 		s["cpus"] = limits.CPUs
 		s["pids_limit"] = limits.PIDs
+		// With raw packets a container can take over the addresses of others
+		// on the shared network (ARP spoofing), previewd's gateway included.
+		s["cap_drop"] = []string{"NET_RAW"}
 	}
 	return json.MarshalIndent(m, "", "  ")
 }

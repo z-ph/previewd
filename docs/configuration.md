@@ -37,8 +37,9 @@ With `install.sh --with-caddy`:
 | `ACME_EMAIL` | | Address for the certificate authorities, Let's Encrypt and ZeroSSL. Required. |
 | `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | Ports on the machine. Certificate authorities and browsers expect the defaults, so change them only [behind a tunnel](tunnel.md). |
 
-`deploy/docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_LISTEN` and `PREVIEWD_INTERNAL_LISTEN`. They matter only if
-you run the binary without that file; `previewd help` describes them.
+`deploy/docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_NETWORK`,
+`PREVIEWD_LISTEN` and `PREVIEWD_INTERNAL_LISTEN`. They matter only if you run
+the binary without that file; `previewd help` describes them.
 
 An unknown variable that starts with `PREVIEWD_` is an error, because it is
 usually a typo.

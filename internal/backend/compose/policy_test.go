@@ -3,6 +3,7 @@ package compose
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,6 +102,9 @@ func TestPrepareValid(t *testing.T) {
 		s := svc(m, name)
 		if s["mem_limit"] != "1g" || s["cpus"] != 1.0 || s["pids_limit"] != 1024.0 {
 			t.Errorf("%s limits: %v %v %v", name, s["mem_limit"], s["cpus"], s["pids_limit"])
+		}
+		if fmt.Sprint(s["cap_drop"]) != "[NET_RAW]" {
+			t.Errorf("%s may send raw packets: cap_drop %v", name, s["cap_drop"])
 		}
 	}
 	// The file never mentions the shared network: previewd connects

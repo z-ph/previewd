@@ -53,13 +53,14 @@ ask WEBHOOK_HOST "Host that receives GitHub webhooks" "previewd.$domain"
 # Compose reads COMPOSE_PROFILES from .env. An address for certificates without
 # it is from a version that always installed Caddy.
 if [ "${1:-}" = --with-caddy ] || { [ -n "$(setting ACME_EMAIL)" ] && ! grep -q '^COMPOSE_PROFILES=' .env; }; then
+  ask ACME_EMAIL "Email address for the certificate authority"
   save COMPOSE_PROFILES caddy
 fi
 unset COMPOSE_PROFILES
 caddy=
 if [ "$(setting COMPOSE_PROFILES)" = caddy ]; then
   caddy=yes
-  ask ACME_EMAIL "Email address for the certificate authority"
+  ask ACME_EMAIL "Email address for the certificate authority" # .env may be written by hand
 fi
 
 VERSION="$(git -C .. describe --tags --always --dirty 2>/dev/null || echo unknown)"

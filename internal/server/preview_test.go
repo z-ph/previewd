@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,11 +60,11 @@ func TestForward(t *testing.T) {
 			r.Header.Values("X-Forwarded-For"), r.Header.Values("X-Forwarded-Proto"), r.Header.Values("X-Forwarded-Host"), body)
 	}))
 	// The paths of previewd itself belong to the application here.
-	r := request(t, srv, http.MethodPost, "/webhook?a=b%20c", strings.NewReader("hi"))
+	r := request(t, srv, http.MethodPost, "/webhook?a=b%20c;d&e=100%", strings.NewReader("hi"))
 	r.Header.Set("X-Forwarded-For", "198.51.100.7")
 	r.Header.Set("X-Forwarded-Proto", "http")
 	status, got := do(t, r)
-	want := `POST /webhook?a=b%20c host=PR-7.example.com:443 for=["198.51.100.7, 127.0.0.1"] proto=["http"] fhost=["PR-7.example.com:443"] body=hi`
+	want := `POST /webhook?a=b%20c;d&e=100% host=PR-7.example.com:443 for=["198.51.100.7, 127.0.0.1"] proto=["http"] fhost=["PR-7.example.com:443"] body=hi`
 	if status != http.StatusTeapot || got != want {
 		t.Errorf("got %d %s\nwant %s", status, got, want)
 	}
@@ -121,6 +122,35 @@ func TestForwardWebSocket(t *testing.T) {
 	fmt.Fprint(conn, "hello\n")
 	if line, err := in.ReadString('\n'); line != "echo hello\n" {
 		t.Errorf("%q %v", line, err)
+	}
+}
+
+// A preview that requests itself through previewd must not take it down.
+func TestForwardLimitsRequests(t *testing.T) {
+	var srv *httptest.Server
+	var calls atomic.Int32
+	srv = front(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) > maxRequests+10 {
+			t.Error("the loop does not end")
+			return
+		}
+		again := request(t, srv, http.MethodGet, "/", nil)
+		resp, err := http.DefaultClient.Do(again)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+	}))
+	for range 2 { // everything is released in between
+		calls.Store(0)
+		if status, _ := do(t, request(t, srv, http.MethodGet, "/", nil)); status != http.StatusServiceUnavailable {
+			t.Errorf("status %d", status)
+		}
+		if n := calls.Load(); n != maxRequests {
+			t.Errorf("%d requests at once, want %d", n, maxRequests)
+		}
 	}
 }
 

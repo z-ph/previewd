@@ -21,9 +21,9 @@ import (
 	"github.com/z-ph/previewd/internal/store"
 )
 
-// maxWebhook bounds a webhook body. GitHub sends at most 25 MB; pull request
-// events stay far below this.
-const maxWebhook = 5 << 20
+// maxWebhook bounds a webhook body, which is read before its signature can be
+// checked. Pull request events stay far below this.
+const maxWebhook = 1 << 20
 
 // Store is what the handlers read (implemented by store.Store).
 type Store interface {

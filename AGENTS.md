@@ -83,7 +83,10 @@ or previewd's secrets:
   validated, generated file. Extend the allowlist deliberately, with a test.
 - Only the exposed service joins the network it shares with previewd. Docker
   answers previewd's DNS queries with names from there, so nothing in the file
-  may claim a name on it (no `hostname`, `container_name` or extra networks).
+  may claim a name on it (no `hostname`, `container_name` or extra networks),
+  and containers lose `NET_RAW`, with which they could claim addresses.
+- Requests to previews have no time limit but a limit per preview
+  (`server.maxRequests`), so that one cannot use up previewd's connections.
 - `github` verifies webhook signatures before parsing, and extracts source
   archives through `os.Root` with entry and size limits. Only directories,
   regular files and symlinks that stay inside the checkout are accepted.

@@ -12,12 +12,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -174,18 +176,31 @@ func TestPreviewLifecycle(t *testing.T) {
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("shared network members = %q, want only previewd and the exposed service %q", got, want)
 	}
-	if out, err := docker(t, "exec", cache, "ping", "-c", "1", "-W", "3", web); err != nil {
-		t.Errorf("services of a preview do not reach each other: %s", out)
-	}
 	// By address: some resolvers answer every unknown name.
 	addr, err := docker(t, "inspect", "-f", "{{(index .NetworkSettings.Networks \""+e.network+"\").IPAddress}}", e.runner)
 	if err != nil || addr == "" {
 		t.Fatalf("address of the runner: %q %v", addr, err)
 	}
-	if out, err := docker(t, "exec", cache, "ping", "-c", "1", "-W", "3", addr); err == nil {
-		t.Errorf("a service that is not exposed reaches the shared network: %s", out)
+	ln, err := net.Listen("tcp", ":0") // plays previewd's public port
+	if err != nil {
+		t.Fatal(err)
 	}
-	if out, _ := docker(t, "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}}", web); out != "268435456 256 500000000" {
+	defer ln.Close()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	for _, probe := range []struct {
+		from, host, port string
+		reach            bool
+	}{
+		{cache, "web", "8080", true}, // services of a preview reach each other
+		{web, addr, port, true},
+		{cache, addr, port, false}, // only the exposed one is on the shared network
+	} {
+		out, err := docker(t, "exec", probe.from, "nc", "-z", "-w", "3", probe.host, probe.port)
+		if (err == nil) != probe.reach {
+			t.Errorf("%s to %s:%s: reached = %v, want %v: %s", probe.from, probe.host, probe.port, err == nil, probe.reach, out)
+		}
+	}
+	if out, _ := docker(t, "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{.HostConfig.NanoCpus}} {{.HostConfig.CapDrop}}", web); !strings.HasPrefix(out, "268435456 256 500000000 [") || !strings.Contains(out, "NET_RAW") {
 		t.Errorf("limits = %q", out)
 	}
 

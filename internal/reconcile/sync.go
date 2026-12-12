@@ -34,8 +34,9 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 
 	if exists && (req.retry || req.revoke) {
 		p.Retry = p.Retry || req.retry
-		if req.revoke {
-			p.ApprovedSHA = ""
+		if req.revoke && p.ApprovedSHA != "" {
+			// Stop serving it now: GitHub may not answer below.
+			p.Status, p.ApprovedSHA, p.Upstream = spec.StatusDeleting, "", ""
 		}
 		if p, err = r.o.Store.Put(ctx, p); err != nil {
 			r.keep(ref, req)
@@ -230,7 +231,8 @@ func (r *Reconciler) claim(ctx context.Context, p spec.Preview, sha string) (_ s
 // held.
 func (r *Reconciler) block(ctx context.Context, p spec.Preview, pr spec.PullRequest, reason string) error {
 	if occupies(p) {
-		p.Upstream = "" // stop serving it, even if deleting fails
+		// Stop serving it, even if deleting fails.
+		p.Status, p.Upstream = spec.StatusDeleting, ""
 		var err error
 		if p, err = r.o.Store.Put(ctx, p); err != nil {
 			return err

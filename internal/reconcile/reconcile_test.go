@@ -600,6 +600,9 @@ func TestWithdrawnApprovalStaysWithdrawn(t *testing.T) {
 			if err := w.sync(request{revoke: true}); err == nil {
 				t.Error("no error")
 			}
+			if len(w.served()) != 0 {
+				t.Error("still served")
+			}
 			w.gh.getErr = nil
 			w.mustSync(request{retry: true})
 		},
@@ -714,6 +717,38 @@ func TestApprovalMeansNothingWithoutFork(t *testing.T) {
 	w.mustSync(approved(sha1))
 	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha2 || p.ApprovedSHA != "" {
 		t.Fatalf("preview %+v", p)
+	}
+}
+
+// killedInDown stops previewd while it deletes a preview.
+type killedInDown struct {
+	*backendfake.Backend
+	stop context.CancelFunc
+}
+
+func (b killedInDown) Down(ctx context.Context, _ spec.PRRef) error {
+	b.stop()
+	return ctx.Err()
+}
+
+// previewd may stop between the steps of blocking a preview. If the commit is
+// wanted again afterwards, it must be deployed again and not look ready.
+func TestInterruptedBlock(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha1))
+	w.mustSync(approved(sha1))
+	stop, cancel := context.WithCancel(ctx)
+	w.opts.AllowForks, w.opts.Backend = false, killedInDown{w.backend, cancel}
+	w.restart()
+	if err := w.r.sync(stop, ref, request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.opts.AllowForks, w.opts.Backend = true, w.backend
+	w.restart()
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+	if len(w.served()) != 1 {
+		t.Error("ready but not served")
 	}
 }
 
