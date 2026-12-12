@@ -7,7 +7,7 @@ const page = (rows) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Guestbook</title>
-<h1>Guestbook, from a fork</h1>
+<h1>Guestbook, unapproved change</h1>
 <form method="post"><input name="text" aria-label="Message" required maxlength="200"> <button>Sign</button></form>
 <ul>${rows.map((r) => `<li>${escape(r.text)}</li>`).join("")}</ul>`;
 
