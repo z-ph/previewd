@@ -80,3 +80,8 @@ or previewd's secrets:
   validated, generated file. Extend the allowlist deliberately, with a test.
 - Only the exposed service joins the shared proxy network; Caddy's Admin API
   is a unix socket, never a TCP port on a shared network.
+- `github` verifies webhook signatures before parsing, and extracts source
+  archives through `os.Root` with entry and size limits. Only directories,
+  regular files and symlinks that stay inside the checkout are accepted.
+- Archive links are pre-signed: never put one in an error or a log, and never
+  send the API token to the download host.

@@ -99,10 +99,17 @@ func sanitize(s string, sep byte, maxLen int) string {
 // input to reconciliation: a preview should exist exactly when the pull
 // request is open and carries the preview label.
 type PullRequest struct {
-	Ref     PRRef
-	HeadSHA string
-	Open    bool
-	Labels  []string
+	Ref      PRRef
+	HeadSHA  string
+	HeadRepo Repo // repository the head branch lives in
+	Open     bool
+	Labels   []string
+}
+
+// FromFork reports whether the head branch lives in another repository.
+// Code from forks is untrusted until a maintainer approves it.
+func (pr PullRequest) FromFork() bool {
+	return !strings.EqualFold(pr.HeadRepo.String(), pr.Ref.Repo.String())
 }
 
 // HasLabel reports whether the pull request carries label (case-insensitive,
@@ -125,7 +132,13 @@ func (pr PullRequest) Wanted(label string) bool { return pr.Open && pr.HasLabel(
 type Event struct {
 	DeliveryID string
 	Action     string
-	PR         PullRequest
+	Label      string // the label added or removed, for labeled/unlabeled
+	Sender     string // login of the account that triggered the event
+	// SenderIsUser is false for bots and GitHub Apps, whose labels must not
+	// count as a maintainer's approval. A bot that runs under an ordinary
+	// user account cannot be told apart and reads as a user.
+	SenderIsUser bool
+	PR           PullRequest
 }
 
 // Status is the lifecycle state of a preview.
@@ -137,12 +150,13 @@ const (
 	StatusReady     Status = "ready"     // running and routed
 	StatusFailed    Status = "failed"    // last deploy failed, see Preview.Error
 	StatusDeleting  Status = "deleting"  // teardown in progress
+	StatusBlocked   Status = "blocked"   // wanted but not deployed (fork not approved, limit reached); see Preview.Error
 )
 
 // Valid reports whether s is a known status.
 func (s Status) Valid() bool {
 	switch s {
-	case StatusDeploying, StatusReady, StatusFailed, StatusDeleting:
+	case StatusDeploying, StatusReady, StatusFailed, StatusDeleting, StatusBlocked:
 		return true
 	}
 	return false
@@ -163,6 +177,11 @@ type Preview struct {
 	URL       string // e.g. https://pr-12-app.preview.example.com
 	Error     string // reason of the last failure, empty when healthy
 	CommentID int64  // id of previewd's comment on the pull request, 0 if none yet
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// ApprovedSHA is the fork commit a maintainer approved by adding the
+	// preview label; empty for same-repository pull requests.
+	ApprovedSHA string
+	// Initialized is set once the init hook has run successfully.
+	Initialized bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }

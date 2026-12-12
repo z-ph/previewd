@@ -50,6 +50,7 @@ func TestPutGetDelete(t *testing.T) {
 
 	c.t = c.t.Add(time.Minute)
 	p.Status, p.URL, p.CommentID, p.HeadSHA = spec.StatusReady, "https://pr-7-app.example.com", 42, "def"
+	p.ApprovedSHA, p.Initialized = "def", true
 	if _, err := s.Put(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -239,5 +240,29 @@ func TestHostIsUniqueAndNormalised(t *testing.T) {
 	// Re-putting the same preview with its own host is fine.
 	if _, err := s.Put(ctx, p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigrateFromVersion1(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "previewd.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(migrations[0] + `
+		INSERT INTO previews (owner, repo, number, status, created_at, updated_at) VALUES ('o', 'app', 7, 'ready', 1, 2);
+		PRAGMA user_version = 1;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s := open(t, path)
+	p, err := s.Get(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Status != spec.StatusReady || p.ApprovedSHA != "" || p.Initialized {
+		t.Fatalf("migrated row = %+v", p)
 	}
 }
