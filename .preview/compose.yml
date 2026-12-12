@@ -1,0 +1,7 @@
+services:
+  web:
+    image: traefik/whoami
+x-preview:
+  expose:
+    service: web
+    port: 80
