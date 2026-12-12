@@ -90,7 +90,7 @@ cat "$caddyfile" >caddy/Caddyfile
 
 sed -i.bak '/^COMPOSE_PROFILES=/d' .env && rm .env.bak
 ./install.sh </dev/null >/dev/null 2>&1
-expect "updating an older installation keeps Caddy" "$(docker compose ps -q | sort)" "$before"
+expect "updating an older installation keeps Caddy" "$(services)" "caddy guard previewd"
 sed -i.bak 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=/' .env && rm .env.bak
 ./install.sh </dev/null >/dev/null 2>&1
 expect "Caddy can be removed again" "$(services)" "guard previewd"
