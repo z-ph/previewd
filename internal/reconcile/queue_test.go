@@ -74,19 +74,21 @@ func TestHandleEvent(t *testing.T) {
 		queued bool
 		want   request
 	}{
-		"push":               {event(plain, "synchronize", "", true), true, request{}},
-		"labeled":            {event(plain, "labeled", "Preview", true), true, request{retry: true}},
-		"other label":        {event(plain, "labeled", "bug", true), true, request{}},
-		"label removed":      {event(unlabeled, "unlabeled", "preview", true), true, request{}},
-		"not a preview":      {event(unlabeled, "synchronize", "", true), false, request{}},
-		"not served":         {event(elsewhere, "labeled", "preview", true), false, request{}},
-		"different case":     {event(upper, "synchronize", "", true), true, request{}},
-		"fork labeled":       {event(forked(sha2), "labeled", "preview", true), true, request{retry: true}},
-		"approved":           {approve(plain.Labels, true), true, request{approvals: []approval{{"maintainer", sha2}}}},
-		"approved by a bot":  {approve(plain.Labels, false), false, request{}},
-		"approved, no label": {approve(nil, true), false, request{}},
-		"fork push":          {event(forked(sha2), "synchronize", "", true), true, request{}},
-		"fork, other label":  {event(forked(sha2), "labeled", "bug", true), true, request{}},
+		"push":                {event(plain, "synchronize", "", true), true, request{}},
+		"labeled":             {event(plain, "labeled", "Preview", true), true, request{retry: true}},
+		"other label":         {event(plain, "labeled", "bug", true), true, request{}},
+		"label removed":       {event(unlabeled, "unlabeled", "preview", true), true, request{revoke: true}},
+		"other label removed": {event(plain, "unlabeled", "bug", true), true, request{}},
+		"closed":              {event(plain, "closed", "", true), true, request{revoke: true}},
+		"not a preview":       {event(unlabeled, "synchronize", "", true), false, request{}},
+		"not served":          {event(elsewhere, "labeled", "preview", true), false, request{}},
+		"different case":      {event(upper, "synchronize", "", true), true, request{}},
+		"fork labeled":        {event(forked(sha2), "labeled", "preview", true), true, request{retry: true}},
+		"approved":            {approve(plain.Labels, true), true, request{approvals: []approval{{"maintainer", sha2}}}},
+		"approved by a bot":   {approve(plain.Labels, false), false, request{}},
+		"approved, no label":  {approve(nil, true), false, request{}},
+		"fork push":           {event(forked(sha2), "synchronize", "", true), true, request{}},
+		"fork, other label":   {event(forked(sha2), "labeled", "bug", true), true, request{}},
 	} {
 		w := newWorld(t, func(o *Options) { o.AllowForks = true })
 		w.r.HandleEvent(tt.ev)

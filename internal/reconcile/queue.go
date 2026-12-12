@@ -10,6 +10,7 @@ import (
 
 // request is what a webhook adds to a pass over one pull request.
 type request struct {
+	revoke    bool       // forget the approval given before; approvals are newer
 	approvals []approval // oldest first, at most one of each account
 	retry     bool       // deploy again even if this commit already failed
 }
@@ -21,8 +22,16 @@ type approval struct {
 	sha string
 }
 
+// merge combines a with the newer b.
 func (a request) merge(b request) request {
-	return request{approvals: mergeApprovals(a.approvals, b.approvals), retry: a.retry || b.retry}
+	if b.revoke {
+		a.approvals = nil
+	}
+	return request{
+		revoke:    a.revoke || b.revoke,
+		approvals: mergeApprovals(a.approvals, b.approvals),
+		retry:     a.retry || b.retry,
+	}
 }
 
 // mergeApprovals appends newer to older, where an account's newer approval

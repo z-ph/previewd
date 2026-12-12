@@ -14,11 +14,14 @@ import (
 // sync brings one pull request's preview in line with GitHub. The queue
 // guarantees that it does not run concurrently for the same pull request.
 func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) error {
+	// Nobody repeats the request, so it must not get lost in an early error.
+	req = r.takeKept(ref).merge(req)
 	p, err := r.o.Store.Get(ctx, ref)
 	exists := err == nil
 	if errors.Is(err, store.ErrNotFound) {
 		p = spec.Preview{Ref: ref, Status: spec.StatusBlocked}
 	} else if err != nil {
+		r.keep(ref, req)
 		return err
 	}
 
@@ -29,18 +32,20 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		return r.teardown(ctx, p)
 	}
 
-	// Keep the request before anything can fail: it is not repeated.
-	if req.retry && exists {
-		p.Retry = true
+	if exists && (req.retry || req.revoke) {
+		p.Retry = p.Retry || req.retry
+		if req.revoke {
+			p.ApprovedSHA = ""
+		}
 		if p, err = r.o.Store.Put(ctx, p); err != nil {
+			r.keep(ref, req)
 			return err
 		}
 	}
-	approvals := r.takeUnchecked(ref, req.approvals)
 
 	pr, err := r.o.GitHub.PullRequest(ctx, ref)
 	if err != nil {
-		r.keepUnchecked(ref, approvals)
+		r.keep(ref, req)
 		return err
 	}
 	if !pr.Wanted(r.o.Label) {
@@ -50,7 +55,7 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		return r.teardown(ctx, p)
 	}
 	if pr.FromFork() && r.o.AllowForks {
-		if p, err = r.approve(ctx, p, approvals); err != nil {
+		if p, err = r.approve(ctx, p, req.approvals); err != nil {
 			return err
 		}
 	}
@@ -92,34 +97,34 @@ func (r *Reconciler) approve(ctx context.Context, p spec.Preview, approvals []ap
 			approved, unchecked = a.sha, nil // replaces older ones
 		}
 	}
-	r.keepUnchecked(p.Ref, unchecked)
+	r.keep(p.Ref, request{approvals: unchecked})
 	if approved == "" {
 		return p, nil
 	}
 	p.ApprovedSHA, p.Retry = approved, true
 	stored, err := r.o.Store.Put(ctx, p)
 	if err != nil {
-		r.keepUnchecked(p.Ref, approvals)
+		r.keep(p.Ref, request{approvals: approvals})
 	}
 	return stored, err
 }
 
-func (r *Reconciler) keepUnchecked(ref spec.PRRef, approvals []approval) {
-	if len(approvals) == 0 {
+// keep saves req for the next pass.
+func (r *Reconciler) keep(ref spec.PRRef, req request) {
+	if !req.revoke && !req.retry && len(req.approvals) == 0 {
 		return
 	}
 	r.memoryMu.Lock()
 	defer r.memoryMu.Unlock()
-	r.unchecked[ref] = approvals
+	r.kept[ref] = req
 }
 
-// takeUnchecked returns the kept approvals followed by newer ones.
-func (r *Reconciler) takeUnchecked(ref spec.PRRef, newer []approval) []approval {
+func (r *Reconciler) takeKept(ref spec.PRRef) request {
 	r.memoryMu.Lock()
 	defer r.memoryMu.Unlock()
-	older := r.unchecked[ref]
-	delete(r.unchecked, ref)
-	return mergeApprovals(older, newer)
+	req := r.kept[ref]
+	delete(r.kept, ref)
+	return req
 }
 
 // target picks the commit to deploy, or a reason not to deploy.
@@ -258,7 +263,8 @@ func (r *Reconciler) block(ctx context.Context, p spec.Preview, pr spec.PullRequ
 
 // teardown removes a preview that is no longer wanted.
 func (r *Reconciler) teardown(ctx context.Context, p spec.Preview) error {
-	p.Status = spec.StatusDeleting
+	// Deleting may fail and the label may come back before the next attempt.
+	p.Status, p.ApprovedSHA = spec.StatusDeleting, ""
 	p, err := r.o.Store.Put(ctx, p)
 	if err != nil {
 		return err

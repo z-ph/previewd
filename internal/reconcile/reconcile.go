@@ -85,10 +85,10 @@ type Reconciler struct {
 	slots chan struct{} // held while deploying
 	admit sync.Mutex    // serialises counting previews and claiming a place
 
-	memoryMu  sync.Mutex
-	said      map[spec.PRRef]string     // last comment written, to skip no-op edits
-	revived   map[spec.PRRef]string     // commit redeployed because its containers stopped
-	unchecked map[spec.PRRef][]approval // approvals to check again, GitHub did not answer
+	memoryMu sync.Mutex
+	said     map[spec.PRRef]string  // last comment written, to skip no-op edits
+	revived  map[spec.PRRef]string  // commit redeployed because its containers stopped
+	kept     map[spec.PRRef]request // requests that failed before they took effect
 }
 
 // New validates o and returns a Reconciler. Call Run to start it.
@@ -122,12 +122,12 @@ func New(o Options) (*Reconciler, error) {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{
-		o:         o,
-		log:       o.Logger,
-		slots:     make(chan struct{}, o.MaxDeploys),
-		said:      map[spec.PRRef]string{},
-		revived:   map[spec.PRRef]string{},
-		unchecked: map[spec.PRRef][]approval{},
+		o:       o,
+		log:     o.Logger,
+		slots:   make(chan struct{}, o.MaxDeploys),
+		said:    map[spec.PRRef]string{},
+		revived: map[spec.PRRef]string{},
+		kept:    map[spec.PRRef]request{},
 	}
 	r.queue = newQueue(func(ctx context.Context, ref spec.PRRef, req request) {
 		if err := r.sync(ctx, ref, req); err != nil {
@@ -155,7 +155,9 @@ func (r *Reconciler) Run(ctx context.Context) {
 }
 
 // HandleEvent queues the pull request of a webhook event. Adding the preview
-// label retries a failed commit.
+// label retries a failed commit. Removing it, or closing the pull request,
+// withdraws the approval even if the label is back before the next pass: it
+// takes less access to add a label than to approve.
 func (r *Reconciler) HandleEvent(ev spec.Event) {
 	repo, ok := r.served(ev.PR.Ref.Repo)
 	if !ok {
@@ -166,7 +168,10 @@ func (r *Reconciler) HandleEvent(ev spec.Event) {
 	if !ev.PR.HasLabel(r.o.Label) && !ours {
 		return // an unlabeled pull request has no preview
 	}
-	req := request{retry: ev.Action == "labeled" && ours}
+	req := request{
+		retry:  ev.Action == "labeled" && ours,
+		revoke: ev.Action == "unlabeled" && ours || ev.Action == "closed",
+	}
 	if ev.Approve != "" {
 		// While forks are disabled nothing is approved, so enabling them
 		// later does not deploy commits nobody meant to run.

@@ -28,7 +28,8 @@ func (r *Reconciler) failedBody(p spec.Preview, pr spec.PullRequest) string {
 	case p.Retry:
 		next = "previewd tries again by itself within a few minutes."
 	case p.ApprovedSHA != "": // removing the label would discard the approval
-		next = fmt.Sprintf("Push a fix, or comment `%s %s` to try this commit again.", github.ApproveCommand, p.ApprovedSHA)
+		next = fmt.Sprintf("Somebody with write access can try this commit again by commenting `%s %s`. A fix is a new commit and needs its own approval.",
+			github.ApproveCommand, p.ApprovedSHA)
 	}
 	return fmt.Sprintf("❌ Preview of `%s` failed.\n\n%s\n\n%s", short(p.HeadSHA), codeBlock(p.Error), next) + r.approvalHint(p, pr)
 }
@@ -115,5 +116,5 @@ func (r *Reconciler) forget(ref spec.PRRef) {
 	defer r.memoryMu.Unlock()
 	delete(r.said, ref)
 	delete(r.revived, ref)
-	delete(r.unchecked, ref)
+	delete(r.kept, ref)
 }

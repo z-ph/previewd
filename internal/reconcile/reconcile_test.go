@@ -602,8 +602,91 @@ func TestApprovalSurvivesGitHubOutage(t *testing.T) {
 	w.wantStatus(spec.StatusBlocked)
 	w.gh.writeErr = nil
 	w.mustSync(request{})
-	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 || len(w.r.unchecked) != 0 {
-		t.Fatalf("preview %+v, unchecked %v", p, w.r.unchecked)
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 || len(w.r.kept) != 0 {
+		t.Fatalf("preview %+v, kept %v", p, w.r.kept)
+	}
+}
+
+// Adding a label takes less access than approving, so it must not bring back
+// an approval that was withdrawn by removing the label.
+func TestWithdrawnApprovalStaysWithdrawn(t *testing.T) {
+	label, unlabel := event(forked(sha1), "labeled", "preview", true), event(forked(sha1), "unlabeled", "preview", true)
+	for name, withdraw := range map[string]func(*world){
+		"label back before the next pass": func(w *world) {
+			w.r.HandleEvent(unlabel)
+			w.r.HandleEvent(label)
+			w.mustSync(w.r.queue.jobs[ref].req)
+		},
+		"GitHub is down meanwhile": func(w *world) {
+			w.gh.getErr = errors.New("502")
+			if err := w.sync(request{revoke: true}); err == nil {
+				t.Error("no error")
+			}
+			w.gh.getErr = nil
+			w.mustSync(request{retry: true})
+		},
+		"deleting fails": func(w *world) {
+			w.gh.set(spec.PullRequest{Ref: ref, Open: true, HeadSHA: sha1})
+			w.backend.DownErr = errors.New("boom")
+			if err := w.sync(request{}); err == nil { // a pass without the webhook
+				t.Error("no error")
+			}
+			w.backend.DownErr = nil
+			w.gh.set(forked(sha1))
+			w.mustSync(request{retry: true})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(o *Options) { o.AllowForks = true })
+			w.gh.set(forked(sha1))
+			w.mustSync(approved(sha1))
+			w.wantStatus(spec.StatusReady)
+			withdraw(w)
+			w.wantStatus(spec.StatusBlocked)
+			if _, ok := w.backend.Get(ref); ok {
+				t.Error("still running")
+			}
+			w.mustSync(approved(sha1))
+			w.wantStatus(spec.StatusReady)
+		})
+	}
+}
+
+func TestRequestSurvivesStoreFailure(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha1))
+	down, cancel := context.WithCancel(ctx)
+	cancel() // the store refuses a cancelled context
+	if err := w.r.sync(down, ref, approved(sha1)); err == nil {
+		t.Fatal("no error")
+	}
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+// A typo in an approval must not download forever. The head of a pull request
+// exists, so that is worth another attempt.
+func TestMissingCommit(t *testing.T) {
+	missing := fmt.Errorf("download: %w", github.ErrNotFound)
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.downloadErr = missing
+	w.gh.set(forked(sha1))
+	if err := w.sync(approved(sha2)); err == nil {
+		t.Fatal("no error")
+	}
+	if p := w.wantStatus(spec.StatusFailed); p.Retry {
+		t.Error("retries a commit that does not exist")
+	}
+	w.wantComment("can try this commit again by commenting `/preview "+sha2+"`", "\n/preview "+sha1+"\n")
+
+	w = newWorld(t, nil)
+	w.gh.downloadErr = missing
+	w.gh.set(labeled(ref, sha1))
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	if p := w.wantStatus(spec.StatusFailed); !p.Retry {
+		t.Error("gives up on the head commit")
 	}
 }
 
@@ -628,7 +711,7 @@ func TestFailedForkIsRetriedByApproval(t *testing.T) {
 		t.Fatal("no error")
 	}
 	w.wantStatus(spec.StatusFailed)
-	w.wantComment("comment `/preview " + sha1 + "` to try")
+	w.wantComment("by commenting `/preview " + sha1 + "`")
 	w.backend.UpErr = nil
 	w.mustSync(request{})
 	w.wantStatus(spec.StatusFailed)

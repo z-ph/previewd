@@ -69,7 +69,10 @@ func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 		}
 	}()
 	if err := r.download(ctx, *p, dir); err != nil {
-		return &stepError{what: "download failed", err: err, retry: !errors.Is(err, github.ErrRejected)}
+		// A commit that was typed may not exist. The head of a pull request
+		// does, although GitHub may need a moment to serve it.
+		missing := p.ApprovedSHA != "" && errors.Is(err, github.ErrNotFound)
+		return &stepError{what: "download failed", err: err, retry: !missing && !errors.Is(err, github.ErrRejected)}
 	}
 	cfg, err := spec.LoadConfig(dir)
 	if err != nil {

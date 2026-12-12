@@ -67,7 +67,10 @@ docker compose -f .preview/compose.yml up --build
 
 Anyone can open a pull request from a fork, and its code would run on your
 machine. With `PREVIEWD_ALLOW_FORKS=false`, the default, previewd never deploys
-them. With `true`, it deploys only commits that a maintainer approved:
+them. With `true`, it deploys only commits that a maintainer approved. This
+needs the webhook event *Issue comments*, and the account that owns
+`PREVIEWD_GITHUB_TOKEN` needs write access to the repository: GitHub tells only
+such accounts who may approve.
 
 1. Add the label. previewd comments that the newest commit is not approved.
 2. Review that commit, including `.preview/` and the Dockerfiles.
@@ -83,7 +86,7 @@ commit stays up until you approve a newer one. Compare the id with the commit
 you reviewed: previewd's comment always shows the newest.
 
 Only comments by people with write access to the repository count, not those of
-bots. Removing the label also removes the approval.
+bots. Removing the label or closing the pull request also removes the approval.
 
 ## When is a preview ready?
 
