@@ -43,7 +43,7 @@ func (r *Reconciler) deploy(ctx context.Context, p spec.Preview, pr spec.PullReq
 	defer func() { <-r.slots }()
 
 	if step := r.bringUp(ctx, &p); step != nil {
-		return r.fail(ctx, p, step)
+		return r.fail(ctx, p, pr, step)
 	}
 	p.Status = spec.StatusReady
 	p, err := r.o.Store.Put(ctx, p)
@@ -106,13 +106,14 @@ func (r *Reconciler) download(ctx context.Context, p spec.Preview, dir string) e
 	return r.o.GitHub.Download(ctx, p.Ref.Repo, p.HeadSHA, dir)
 }
 
-// fail records a failed step on the preview and in the comment.
-func (r *Reconciler) fail(ctx context.Context, p spec.Preview, step *stepError) error {
+// fail records a failed step on the preview and in the comment. pr is empty
+// when the preview is being deleted.
+func (r *Reconciler) fail(ctx context.Context, p spec.Preview, pr spec.PullRequest, step *stepError) error {
 	p.Status, p.Error, p.Retry = spec.StatusFailed, r.redact(step.public()), step.retry
 	p, err := r.o.Store.Put(ctx, p)
 	if err != nil {
 		return errors.Join(step, err)
 	}
-	r.comment(ctx, &p, r.failedBody(p))
+	r.comment(ctx, &p, r.failedBody(p, pr))
 	return step
 }

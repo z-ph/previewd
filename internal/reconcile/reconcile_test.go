@@ -47,8 +47,20 @@ type fakeGitHub struct {
 	active   int
 	maxSeen  int
 
-	getErr, listErr, downloadErr, commentErr error
+	// writers may approve. Everybody else has no write access.
+	writers map[string]bool
+
+	getErr, listErr, writeErr, downloadErr, commentErr error
 }
+
+func (g *fakeGitHub) CanWrite(_ context.Context, _ spec.Repo, user string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.writers[user], g.writeErr
+}
+
+// approved is a request with a comment by maintainer that approves sha.
+func approved(sha string) request { return request{approvals: []approval{{"maintainer", sha}}} }
 
 func (g *fakeGitHub) set(pr spec.PullRequest) {
 	g.mu.Lock()
@@ -152,7 +164,7 @@ func newWorld(t *testing.T, change func(*Options)) *world {
 	t.Cleanup(func() { st.Close() })
 	w := &world{
 		t: t, store: st, backend: &backendfake.Backend{}, proxy: &proxyfake.Proxy{},
-		gh: &fakeGitHub{prs: map[spec.PRRef]spec.PullRequest{}, compose: composeFile},
+		gh: &fakeGitHub{writers: map[string]bool{"maintainer": true}, prs: map[spec.PRRef]spec.PullRequest{}, compose: composeFile},
 	}
 	w.opts = Options{GitHub: w.gh, Store: st, Backend: w.backend, Proxy: w.proxy,
 		Repos: []spec.Repo{repo}, Domain: "example.com", WorkDir: filepath.Join(t.TempDir(), "work")}
@@ -522,7 +534,7 @@ func TestDeployTimeout(t *testing.T) {
 func TestForks(t *testing.T) {
 	w := newWorld(t, nil)
 	w.gh.set(forked(sha1))
-	w.mustSync(request{approve: sha1, retry: true})
+	w.mustSync(approved(sha1))
 	w.wantStatus(spec.StatusBlocked)
 	w.wantComment("disabled for pull requests from forks")
 
@@ -531,12 +543,18 @@ func TestForks(t *testing.T) {
 	w.gh.set(forked(sha1))
 	w.mustSync(request{})
 	w.wantStatus(spec.StatusBlocked)
-	w.wantComment("approval", short(sha1))
+	w.wantComment("approval", "\n/preview "+sha1+"\n")
+	w.mustSync(request{retry: true}) // the label approves nothing
+	w.mustSync(request{approvals: []approval{{"mallory", sha1}}})
+	w.wantStatus(spec.StatusBlocked)
 	if len(w.backend.Calls()) != 0 {
 		t.Fatalf("ran unapproved code: %v", w.backend.Calls())
 	}
 
-	w.mustSync(request{approve: sha1, retry: true})
+	w.mustSync(approved(sha1))
+	if strings.Contains(w.gh.last(), "approve") {
+		t.Errorf("asks to approve an approved commit: %q", w.gh.last())
+	}
 	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 {
 		t.Fatalf("preview %+v", p)
 	}
@@ -546,8 +564,9 @@ func TestForks(t *testing.T) {
 	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 || w.ups() != 1 {
 		t.Fatalf("deployed an unapproved commit: %+v", p)
 	}
-	w.wantComment(short(sha1), "newer commit", short(sha2))
-	w.mustSync(request{approve: sha2, retry: true})
+	w.wantComment(short(sha1), "not approved", "\n/preview "+sha2+"\n")
+	// Somebody else's comment does not cancel the maintainer's.
+	w.mustSync(request{approvals: []approval{{"maintainer", sha2}, {"mallory", sha1}}})
 	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha2 {
 		t.Fatalf("preview %+v", p)
 	}
@@ -575,12 +594,55 @@ func TestApprovalSurvivesGitHubOutage(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.AllowForks = true })
 	w.gh.set(forked(sha1))
 	w.gh.getErr = errors.New("502")
-	if err := w.sync(request{approve: sha1, retry: true}); err == nil {
+	if err := w.sync(approved(sha2)); err == nil {
 		t.Fatal("no error")
 	}
-	w.gh.getErr = nil
+	w.gh.getErr, w.gh.writeErr = nil, errors.New("502")
+	w.mustSync(approved(sha1)) // replaces the approval of sha2
+	w.wantStatus(spec.StatusBlocked)
+	w.gh.writeErr = nil
 	w.mustSync(request{})
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 || len(w.r.unchecked) != 0 {
+		t.Fatalf("preview %+v, unchecked %v", p, w.r.unchecked)
+	}
+}
+
+// The approved commit runs, also when the fork has moved on in between.
+func TestApprovalIsForOneCommit(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha2))
+	w.mustSync(approved(sha1))
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 {
+		t.Fatalf("preview %+v", p)
+	}
+	w.wantComment("not approved", "\n/preview "+sha2+"\n")
+}
+
+// Removing the label would discard the approval, so the way to try again is
+// to approve again.
+func TestFailedForkIsRetriedByApproval(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha1))
+	w.backend.UpErr = errors.New("boom")
+	if err := w.sync(approved(sha1)); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	w.wantComment("comment `/preview " + sha1 + "` to try")
+	w.backend.UpErr = nil
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusFailed)
+	w.mustSync(approved(sha1))
 	w.wantStatus(spec.StatusReady)
+}
+
+func TestApprovalMeansNothingWithoutFork(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(labeled(ref, sha2))
+	w.mustSync(approved(sha1))
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha2 || p.ApprovedSHA != "" {
+		t.Fatalf("preview %+v", p)
+	}
 }
 
 func TestDeleteFailureRetries(t *testing.T) {
@@ -591,7 +653,7 @@ func TestDeleteFailureRetries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, func(o *Options) { o.AllowForks = true })
 			w.gh.set(forked(sha1))
-			w.mustSync(request{approve: sha1})
+			w.mustSync(approved(sha1))
 			set(w, errors.New("boom"))
 
 			w.opts.AllowForks = false

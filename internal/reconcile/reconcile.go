@@ -30,6 +30,7 @@ import (
 type GitHub interface {
 	PullRequest(ctx context.Context, ref spec.PRRef) (spec.PullRequest, error)
 	ListLabeled(ctx context.Context, repo spec.Repo, label string) ([]spec.PullRequest, error)
+	CanWrite(ctx context.Context, repo spec.Repo, user string) (bool, error)
 	Download(ctx context.Context, repo spec.Repo, sha, dest string) error
 	UpsertComment(ctx context.Context, ref spec.PRRef, id int64, body string) (int64, error)
 }
@@ -56,8 +57,8 @@ type Options struct {
 	Domain string
 	// Label that opts a pull request in. Default "preview".
 	Label string
-	// AllowForks deploys pull requests from forks, but only the head commit
-	// a maintainer approved by adding the label. Default false: never.
+	// AllowForks deploys pull requests from forks, but only commits that
+	// somebody with write access approved. Default false: never.
 	AllowForks bool
 	// WorkDir holds sources while they are being built. Required.
 	WorkDir string
@@ -84,9 +85,10 @@ type Reconciler struct {
 	slots chan struct{} // held while deploying
 	admit sync.Mutex    // serialises counting previews and claiming a place
 
-	memoryMu sync.Mutex
-	said     map[spec.PRRef]string // last comment written, to skip no-op edits
-	revived  map[spec.PRRef]string // commit redeployed because its containers stopped
+	memoryMu  sync.Mutex
+	said      map[spec.PRRef]string     // last comment written, to skip no-op edits
+	revived   map[spec.PRRef]string     // commit redeployed because its containers stopped
+	unchecked map[spec.PRRef][]approval // approvals to check again, GitHub did not answer
 }
 
 // New validates o and returns a Reconciler. Call Run to start it.
@@ -120,11 +122,12 @@ func New(o Options) (*Reconciler, error) {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{
-		o:       o,
-		log:     o.Logger,
-		slots:   make(chan struct{}, o.MaxDeploys),
-		said:    map[spec.PRRef]string{},
-		revived: map[spec.PRRef]string{},
+		o:         o,
+		log:       o.Logger,
+		slots:     make(chan struct{}, o.MaxDeploys),
+		said:      map[spec.PRRef]string{},
+		revived:   map[spec.PRRef]string{},
+		unchecked: map[spec.PRRef][]approval{},
 	}
 	r.queue = newQueue(func(ctx context.Context, ref spec.PRRef, req request) {
 		if err := r.sync(ctx, ref, req); err != nil {
@@ -152,8 +155,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 }
 
 // HandleEvent queues the pull request of a webhook event. Adding the preview
-// label retries a failed commit and, when a person does it on a pull request
-// from a fork, approves the fork's head commit.
+// label retries a failed commit.
 func (r *Reconciler) HandleEvent(ev spec.Event) {
 	repo, ok := r.served(ev.PR.Ref.Repo)
 	if !ok {
@@ -164,14 +166,14 @@ func (r *Reconciler) HandleEvent(ev spec.Event) {
 	if !ev.PR.HasLabel(r.o.Label) && !ours {
 		return // an unlabeled pull request has no preview
 	}
-	var req request
-	if ev.Action == "labeled" && ours {
-		req.retry = true
-		// While forks are disabled a label approves nothing, so enabling
-		// them later does not deploy commits nobody meant to approve.
-		if r.o.AllowForks && ev.PR.FromFork() && ev.SenderIsUser {
-			req.approve = ev.PR.HeadSHA
+	req := request{retry: ev.Action == "labeled" && ours}
+	if ev.Approve != "" {
+		// While forks are disabled nothing is approved, so enabling them
+		// later does not deploy commits nobody meant to run.
+		if !r.o.AllowForks || !ev.SenderIsUser {
+			return
 		}
+		req.approvals = []approval{{by: ev.Sender, sha: ev.Approve}}
 	}
 	ref := spec.PRRef{Repo: repo, Number: ev.PR.Ref.Number}
 	r.log.Info("event", "pr", ref.String(), "action", ev.Action, "sender", ev.Sender, "delivery", ev.DeliveryID)

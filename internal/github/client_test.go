@@ -133,6 +133,16 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &req)
 		c["body"] = req["body"]
 		writeJSON(map[string]any{"id": id})
+	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/repos/o/r/collaborators/"):
+		permission, ok := map[string]string{"ann": "admin", "will": "write", "rita": "read", "nora": "none"}[strings.Split(r.URL.Path, "/")[5]]
+		switch {
+		case ok && strings.HasSuffix(r.URL.Path, "/permission"):
+			writeJSON(map[string]any{"permission": permission})
+		case strings.Contains(r.URL.Path, "stranger"):
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		default:
+			http.Error(w, `{"message":"oops"}`, http.StatusInternalServerError)
+		}
 	case r.Method == "GET" && r.URL.Path == "/repos/o/r/tarball/"+sha:
 		time.Sleep(f.apiDelay)
 		http.Redirect(w, r, f.srv.URL+"/dl/archive.tgz?token=SECRET", http.StatusFound)
@@ -171,6 +181,18 @@ func TestPullRequest(t *testing.T) {
 	_, err = c.PullRequest(context.Background(), spec.PRRef{Repo: repo, Number: 9})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing PR: %v", err)
+	}
+}
+
+func TestCanWrite(t *testing.T) {
+	_, c := newFake(t)
+	for user, want := range map[string]bool{"ann": true, "will": true, "rita": false, "nora": false, "stranger": false} {
+		if got, err := c.CanWrite(context.Background(), repo, user); err != nil || got != want {
+			t.Errorf("%s: %v, %v, want %v", user, got, err, want)
+		}
+	}
+	if ok, err := c.CanWrite(context.Background(), repo, "broken"); err == nil || ok {
+		t.Errorf("server error: %v, %v", ok, err)
 	}
 }
 

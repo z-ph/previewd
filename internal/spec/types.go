@@ -146,7 +146,10 @@ type Event struct {
 	Action     string
 	Label      string // the label added or removed, for labeled/unlabeled
 	Sender     string // login of the account that triggered the event
-	// SenderIsUser is false for bots and GitHub Apps, whose labels must not
+	// Approve is the full id of the commit that a comment by Sender asks to
+	// approve. Whether Sender may do that is not checked yet.
+	Approve string
+	// SenderIsUser is false for bots and GitHub Apps, whose comments must not
 	// count as a maintainer's approval. A bot that runs under an ordinary
 	// user account cannot be told apart and reads as a user.
 	SenderIsUser bool
@@ -190,8 +193,7 @@ type Preview struct {
 	Upstream  string // "host:port" the proxy routes Host to, empty until first deployed
 	Error     string // why it is failed or blocked, empty when healthy
 	CommentID int64  // id of previewd's comment on the pull request, 0 if none yet
-	// ApprovedSHA is the fork commit a maintainer approved by adding the
-	// preview label; empty for same-repository pull requests.
+	// ApprovedSHA is the fork commit a maintainer approved; empty for same-repository pull requests.
 	ApprovedSHA string
 	// Initialized is set once the init hook has run on the current volumes.
 	Initialized bool

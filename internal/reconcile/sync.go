@@ -29,20 +29,18 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		return r.teardown(ctx, p)
 	}
 
-	// Persist the request before anything can fail: it is not repeated.
-	if req.approve != "" || (req.retry && exists) {
+	// Keep the request before anything can fail: it is not repeated.
+	if req.retry && exists {
 		p.Retry = true
-		if req.approve != "" {
-			p.ApprovedSHA = req.approve
-		}
 		if p, err = r.o.Store.Put(ctx, p); err != nil {
 			return err
 		}
-		exists = true
 	}
+	approvals := r.takeUnchecked(ref, req.approvals)
 
 	pr, err := r.o.GitHub.PullRequest(ctx, ref)
 	if err != nil {
+		r.keepUnchecked(ref, approvals)
 		return err
 	}
 	if !pr.Wanted(r.o.Label) {
@@ -51,9 +49,14 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		}
 		return r.teardown(ctx, p)
 	}
+	if pr.FromFork() && r.o.AllowForks {
+		if p, err = r.approve(ctx, p, approvals); err != nil {
+			return err
+		}
+	}
 	sha, reason := r.target(pr, p)
 	if reason != "" {
-		return r.block(ctx, p, reason)
+		return r.block(ctx, p, pr, reason)
 	}
 	if p.HeadSHA == sha {
 		done, err := r.settled(ctx, &p, pr)
@@ -66,9 +69,57 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		return err
 	}
 	if full {
-		return r.block(ctx, p, fmt.Sprintf("the limit of %d previews is reached. It deploys when another preview is removed", r.o.MaxPreviews))
+		return r.block(ctx, p, pr, fmt.Sprintf("the limit of %d previews is reached. It deploys when another preview is removed", r.o.MaxPreviews))
 	}
 	return r.deploy(ctx, p, pr)
+}
+
+// approve records the newest of approvals that comes from somebody with write
+// access. Those that GitHub gives no answer about are kept for the next pass.
+func (r *Reconciler) approve(ctx context.Context, p spec.Preview, approvals []approval) (spec.Preview, error) {
+	var approved string
+	var unchecked []approval
+	for _, a := range approvals {
+		ok, err := r.o.GitHub.CanWrite(ctx, p.Ref.Repo, a.by)
+		switch {
+		case err != nil:
+			r.log.Warn("check approval", "pr", p.Ref.String(), "by", a.by, "err", err)
+			unchecked = append(unchecked, a)
+		case !ok:
+			r.log.Info("ignoring approval by an account without write access", "pr", p.Ref.String(), "by", a.by)
+		default:
+			r.log.Info("approved", "pr", p.Ref.String(), "by", a.by, "sha", short(a.sha))
+			approved, unchecked = a.sha, nil // replaces older ones
+		}
+	}
+	r.keepUnchecked(p.Ref, unchecked)
+	if approved == "" {
+		return p, nil
+	}
+	p.ApprovedSHA, p.Retry = approved, true
+	stored, err := r.o.Store.Put(ctx, p)
+	if err != nil {
+		r.keepUnchecked(p.Ref, approvals)
+	}
+	return stored, err
+}
+
+func (r *Reconciler) keepUnchecked(ref spec.PRRef, approvals []approval) {
+	if len(approvals) == 0 {
+		return
+	}
+	r.memoryMu.Lock()
+	defer r.memoryMu.Unlock()
+	r.unchecked[ref] = approvals
+}
+
+// takeUnchecked returns the kept approvals followed by newer ones.
+func (r *Reconciler) takeUnchecked(ref spec.PRRef, newer []approval) []approval {
+	r.memoryMu.Lock()
+	defer r.memoryMu.Unlock()
+	older := r.unchecked[ref]
+	delete(r.unchecked, ref)
+	return mergeApprovals(older, newer)
 }
 
 // target picks the commit to deploy, or a reason not to deploy.
@@ -79,8 +130,7 @@ func (r *Reconciler) target(pr spec.PullRequest, p spec.Preview) (sha, reason st
 	case !r.o.AllowForks:
 		return "", "previews are disabled for pull requests from forks"
 	case p.ApprovedSHA == "":
-		return "", fmt.Sprintf("commits from forks need a maintainer's approval. Remove and re-add the `%s` label to approve `%s`",
-			r.o.Label, short(pr.HeadSHA))
+		return "", "commits from forks need a maintainer's approval"
 	}
 	return p.ApprovedSHA, ""
 }
@@ -101,7 +151,7 @@ func (r *Reconciler) settled(ctx context.Context, p *spec.Preview, pr spec.PullR
 				r.log.Info("preview is not running, redeploying", "pr", p.Ref.String())
 				return false, nil
 			}
-			return true, r.fail(ctx, *p, &stepError{what: "the preview stopped running", err: errors.New(stopped(st))})
+			return true, r.fail(ctx, *p, pr, &stepError{what: "the preview stopped running", err: errors.New(stopped(st))})
 		}
 		if err := r.restoreRoute(ctx, *p); err != nil {
 			return false, err
@@ -116,7 +166,7 @@ func (r *Reconciler) settled(ctx context.Context, p *spec.Preview, pr spec.PullR
 		if err := r.restoreRoute(ctx, *p); err != nil {
 			return false, err
 		}
-		r.comment(ctx, p, r.failedBody(*p))
+		r.comment(ctx, p, r.failedBody(*p, pr))
 		return true, nil
 	}
 	return false, nil
@@ -188,10 +238,10 @@ func (r *Reconciler) claim(ctx context.Context, p spec.Preview, sha string) (_ s
 
 // block records why a wanted preview is not deployed, releasing anything it
 // held.
-func (r *Reconciler) block(ctx context.Context, p spec.Preview, reason string) error {
+func (r *Reconciler) block(ctx context.Context, p spec.Preview, pr spec.PullRequest, reason string) error {
 	if occupies(p) {
 		if err := r.release(ctx, p); err != nil {
-			return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true, internal: true})
+			return r.fail(ctx, p, pr, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 		}
 		p.HeadSHA, p.Host, p.URL, p.Upstream, p.Initialized = "", "", "", "", false
 	}
@@ -202,7 +252,7 @@ func (r *Reconciler) block(ctx context.Context, p spec.Preview, reason string) e
 			return err
 		}
 	}
-	r.comment(ctx, &p, blockedBody(p))
+	r.comment(ctx, &p, r.blockedBody(p, pr))
 	return nil
 }
 
@@ -214,7 +264,7 @@ func (r *Reconciler) teardown(ctx context.Context, p spec.Preview) error {
 		return err
 	}
 	if err := r.release(ctx, p); err != nil {
-		return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true, internal: true})
+		return r.fail(ctx, p, spec.PullRequest{}, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 	}
 	if p.CommentID != 0 {
 		r.comment(ctx, &p, deletedBody)
