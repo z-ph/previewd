@@ -254,6 +254,9 @@ func (c *Client) Download(ctx context.Context, repo spec.Repo, sha, dest string)
 		return fmt.Errorf("github: download %v@%s: %w", repo, sha[:7], err)
 	}
 	defer dl.Body.Close()
+	if dl.StatusCode == http.StatusNotFound { // the API redirects for any id
+		return fmt.Errorf("github: download %v@%s: %w", repo, sha[:7], ErrNotFound)
+	}
 	if dl.StatusCode != http.StatusOK {
 		return fmt.Errorf("github: download %v@%s: %s", repo, sha[:7], dl.Status)
 	}

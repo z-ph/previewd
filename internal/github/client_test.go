@@ -309,16 +309,19 @@ func TestDownload(t *testing.T) {
 	}
 
 	for name, s := range map[string]string{
-		"not a sha":    "main",
-		"missing":      strings.Repeat("f", 40),
-		"unreachable":  strings.Repeat("e", 40),
-		"bad download": strings.Repeat("d", 40),
+		"not a sha":   "main",
+		"missing":     strings.Repeat("f", 40),
+		"unreachable": strings.Repeat("e", 40),
+		"gone":        strings.Repeat("d", 40),
 	} {
 		err := c.Download(ctx, repo, s, filepath.Join(t.TempDir(), "src"))
 		if err == nil {
 			t.Errorf("%s: no error", name)
 		} else if strings.Contains(err.Error(), "SECRET") {
 			t.Errorf("%s: error leaks the signed URL: %v", name, err)
+		}
+		if missing := name == "missing" || name == "gone"; errors.Is(err, ErrNotFound) != missing {
+			t.Errorf("%s: is ErrNotFound = %v: %v", name, !missing, err)
 		}
 	}
 	f.tarball = []byte("not gzip")
