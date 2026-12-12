@@ -13,7 +13,7 @@ import (
 	_ "modernc.org/sqlite" // registers the pure-Go "sqlite" driver
 )
 
-// ErrNotFound is returned when no preview exists for a pull request.
+// ErrNotFound is returned when no preview exists for a pull request or host.
 var ErrNotFound = errors.New("preview not found")
 
 // Store keeps previews in one SQLite file. It is safe for concurrent use.
@@ -211,21 +211,19 @@ func (s *Store) List(ctx context.Context) ([]spec.Preview, error) {
 	return out, nil
 }
 
-// HasHost reports whether some preview owns host (compared after
-// spec.NormalizeHost). Caddy's on-demand TLS asks
-// this before issuing a certificate, so only known hosts get one.
-func (s *Store) HasHost(ctx context.Context, host string) (bool, error) {
+// ByHost returns the preview that owns host (compared after
+// spec.NormalizeHost), or ErrNotFound.
+func (s *Store) ByHost(ctx context.Context, host string) (spec.Preview, error) {
 	host = spec.NormalizeHost(host)
 	if host == "" {
-		return false, nil
+		return spec.Preview{}, ErrNotFound
 	}
-	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM previews WHERE host = ? LIMIT 1`, host).Scan(&one)
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM previews WHERE host = ?`, host))
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return spec.Preview{}, ErrNotFound
 	}
 	if err != nil {
-		return false, fmt.Errorf("has host %q: %w", host, err)
+		return spec.Preview{}, fmt.Errorf("get host %q: %w", host, err)
 	}
-	return true, nil
+	return p, nil
 }

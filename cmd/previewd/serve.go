@@ -13,7 +13,6 @@ import (
 
 	"github.com/z-ph/previewd/internal/backend/compose"
 	"github.com/z-ph/previewd/internal/github"
-	"github.com/z-ph/previewd/internal/proxy/caddy"
 	"github.com/z-ph/previewd/internal/reconcile"
 	"github.com/z-ph/previewd/internal/server"
 	"github.com/z-ph/previewd/internal/store"
@@ -53,15 +52,8 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
-	proxy, err := caddy.New(caddy.Options{Admin: c.caddyAdmin})
-	if err != nil {
-		return err
-	}
-	if err := proxy.Check(ctx); err != nil {
-		log.Warn("caddy is not ready; previews get their routes once it is", "err", err)
-	}
 	rec, err := reconcile.New(reconcile.Options{
-		GitHub: gh, Store: st, Backend: backend, Proxy: proxy,
+		GitHub: gh, Store: st, Backend: backend,
 		Repos: c.repos, Domain: c.domain, Label: c.label, AllowForks: c.allowForks,
 		WorkDir: c.workDir(), Redact: []string{c.dataDir},
 		MaxPreviews: c.maxPreviews, MaxDeploys: c.maxDeploys, Logger: log,
@@ -76,7 +68,7 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 		return err
 	}
 	defer closeInternal()
-	closePublic, err := listen(c.listen, server.Public([]byte(c.webhookSecret), rec.HandleEvent, log), failed)
+	closePublic, err := listen(c.listen, server.Public([]byte(c.webhookSecret), st, rec.HandleEvent, log), failed)
 	if err != nil {
 		return err
 	}

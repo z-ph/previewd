@@ -55,7 +55,7 @@ func (r *Reconciler) deploy(ctx context.Context, p spec.Preview, pr spec.PullReq
 	return nil
 }
 
-// bringUp downloads, builds, starts and routes p.HeadSHA. It updates p with
+// bringUp downloads, builds and starts p.HeadSHA. It updates p with
 // what was achieved, also when a later step fails. The sources are only
 // needed while building and are removed again.
 func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
@@ -92,9 +92,6 @@ func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 		return &stepError{what: "saving the preview failed", err: err, retry: true, internal: true}
 	}
 	*p = stored
-	if err := r.o.Proxy.AddRoute(ctx, p.Host, upstream); err != nil {
-		return &stepError{what: "routing failed", err: err, retry: true, internal: true}
-	}
 	return nil
 }
 

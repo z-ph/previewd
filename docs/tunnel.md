@@ -1,49 +1,25 @@
 # Behind a tunnel
 
 previewd can run on a machine without a public address, such as one in an
-office. A server with a public address forwards ports 80 and 443 to it. This
-guide uses [frp](https://github.com/fatedier/frp); any TCP tunnel works.
+office. A server with a public address sends it the requests. This guide uses
+[frp](https://github.com/fatedier/frp); any TCP tunnel works. The DNS record
+`*.preview.example.com` points to the public server.
 
-The DNS record `*.preview.example.com` points to the public server.
+## The public server has a reverse proxy
 
-## The public server has ports 80 and 443 free
-
-Run `frps` there. On the previewd machine, run `frpc` with a copy of
-[`deploy/frpc.example.toml`](../deploy/frpc.example.toml):
+Run `frps` there with `proxyBindAddr = "127.0.0.1"`, so that only the reverse
+proxy reaches the tunnelled port. On the previewd machine, run `frpc` with a
+copy of [`deploy/frpc.example.toml`](../deploy/frpc.example.toml):
 
 ```sh
 FRP_TOKEN=... frpc -c frpc.toml
 ```
 
-Connections reach previewd's Caddy unchanged, so it gets the certificates as
-usual. Nothing else differs from a normal installation.
+Set up the proxy as in [Use your own reverse proxy](proxy.md), with port 18080
+of the tunnel instead of 8080.
 
-## The public server already runs Caddy
+## The public server has ports 80 and 443 free
 
-Forward to two other ports instead, for example `remotePort = 18080` for HTTP
-and `18443` for HTTPS. Keep them closed in the firewall: only the local Caddy
-needs them. Then add both sites to its Caddyfile:
-
-```caddyfile
-# previewd's Caddy proves here that it controls the host names.
-http://*.preview.example.com {
-	reverse_proxy 127.0.0.1:18080
-}
-
-*.preview.example.com {
-	tls {
-		dns <provider> <credentials>
-	}
-	reverse_proxy https://127.0.0.1:18443 {
-		header_up Host {host}
-		transport http {
-			tls_server_name {http.request.host}
-			keepalive off # a connection belongs to one host name
-		}
-	}
-}
-```
-
-The public server needs its own wildcard certificate, and so a Caddy with the
-module of your DNS provider. Between the two, traffic stays encrypted with the
-certificate that previewd's Caddy gets for each preview.
+Install previewd with `--with-caddy` and tunnel ports 80 and 443 to it: the
+example has the lines for that. Connections reach Caddy unchanged, so it gets
+the certificates as usual.

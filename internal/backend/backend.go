@@ -16,7 +16,7 @@ import (
 type Backend interface {
 	// Up builds and starts (or updates in place) the preview described by
 	// req and waits until it is healthy. It returns the upstream address
-	// ("host:port") the proxy should route the preview host to.
+	// ("host:port") that serves the preview.
 	Up(ctx context.Context, req UpRequest) (upstream string, err error)
 	// Down stops the preview and removes its containers, volumes and built
 	// images. Calling Down for a preview that does not exist is not an error.

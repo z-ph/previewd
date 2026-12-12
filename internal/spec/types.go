@@ -162,7 +162,7 @@ type Status string
 // Preview states.
 const (
 	StatusDeploying Status = "deploying" // source download, build and start in progress
-	StatusReady     Status = "ready"     // running and routed
+	StatusReady     Status = "ready"     // running and served
 	StatusFailed    Status = "failed"    // last deploy failed, see Preview.Error
 	StatusDeleting  Status = "deleting"  // teardown in progress
 	StatusBlocked   Status = "blocked"   // wanted but not deployed (fork not approved, limit reached); see Preview.Error
@@ -190,7 +190,7 @@ type Preview struct {
 	Status    Status
 	Host      string // e.g. pr-12-app.preview.example.com
 	URL       string // e.g. https://pr-12-app.preview.example.com
-	Upstream  string // "host:port" the proxy routes Host to, empty until first deployed
+	Upstream  string // "host:port" that serves Host, empty while nothing does
 	Error     string // why it is failed or blocked, empty when healthy
 	CommentID int64  // id of previewd's comment on the pull request, 0 if none yet
 	// ApprovedSHA is the fork commit a maintainer approved; empty for same-repository pull requests.

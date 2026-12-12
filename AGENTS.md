@@ -5,15 +5,14 @@ Read this before changing code. It applies to humans and AI agents alike.
 ## Dependency direction
 
 ```
-spec  <-  store / github / backend/* / proxy/*  <-  reconcile  <-  server  <-  cmd
+spec  <-  store / github / backend/*  <-  reconcile  <-  server  <-  cmd
 ```
 
 - `internal/spec` is the bottom layer: core types (Preview, Event, Endpoint) and
   `.preview/compose.yml` parsing. It imports the standard library and the YAML
   parser only (strict allowlist).
-- Adapters (`store`, `github`, `backend/...`, `proxy/...`) import `spec` only. A
-  backend implementation may also import `internal/backend` (its interface), a proxy
-  implementation `internal/proxy`. Adapters never import each other, `cmd`, or
+- Adapters (`store`, `github`, `backend/...`) import `spec` only. A backend
+  implementation may also import `internal/backend` (its interface). Adapters never import each other, `cmd`, or
   the `fake` implementations.
 - `reconcile` orchestrates adapters through their interfaces. It never imports
   `server` or `cmd`.
@@ -30,9 +29,12 @@ banned under `internal/` by the linter.
 
 ## Extension points
 
-An extension point is an interface in its own package (`internal/backend`,
-`internal/proxy`) with one subpackage per implementation, plus a `fake`
-implementation for tests. New backends (k8s, ...) or proxies follow the same shape.
+An extension point is an interface in its own package (`internal/backend`) with
+one subpackage per implementation, plus a `fake` implementation for tests. New
+backends (k8s, ...) follow the same shape.
+
+Reverse proxies are not an extension point. previewd is one HTTP server behind
+whatever the user runs: do not add drivers for proxies, certificates or DNS.
 
 ## Dependencies
 
@@ -45,7 +47,6 @@ Few and stable. Current choices:
   `gopkg.in/yaml.v3`), for reading `.preview/compose.yml`.
 - Compose: shell out to the `docker compose` CLI; do not import compose-go unless
   parsing truly needs it.
-- Caddy: Admin API over HTTP; do not embed Caddy.
 
 Ask before adding anything else.
 
@@ -53,7 +54,7 @@ Ask before adding anything else.
 
 - Every package has unit tests. `reconcile` is covered branch by branch with the
   fakes.
-- Tests that need real Docker or Caddy are integration tests behind the
+- Tests that need real Docker are integration tests behind the
   `integration` build tag and are not run by default CI (CI only vets them).
   Run them with `test/integration/run.sh` (honours `DOCKER_HOST`); it
   creates and removes everything it needs, all named after a run id.
@@ -80,8 +81,12 @@ or previewd's secrets:
   environment (`compose.FilterEnv`) and an empty `--env-file`, validates the
   normalised model against an allowlist (`policy.go`), and runs `up` on the
   validated, generated file. Extend the allowlist deliberately, with a test.
-- Only the exposed service joins the shared proxy network; Caddy's Admin API
-  is a unix socket, never a TCP port on a shared network.
+- Only the exposed service joins the network it shares with previewd. Docker
+  answers previewd's DNS queries with names from there, so nothing in the file
+  may claim a name on it (no `hostname`, `container_name` or extra networks),
+  and containers lose `NET_RAW`, with which they could claim addresses.
+- Requests to previews have no time limit but a limit per preview
+  (`server.maxRequests`), so that one cannot use up previewd's connections.
 - `github` verifies webhook signatures before parsing, and extracts source
   archives through `os.Root` with entry and size limits. Only directories,
   regular files and symlinks that stay inside the checkout are accepted.
@@ -89,11 +94,10 @@ or previewd's secrets:
   with write access named in an approving comment. The comment must be the
   command alone (previewd's own comments quote it) with the complete commit id
   (short ones can be forged). The label approves nothing.
-- `server.Internal` lists private repositories and answers Caddy's certificate
-  question. Never route it from the internet or put it on the preview network.
-- `deploy/`: previewd never joins the previews network, only `/webhook` is
-  routed to it, and the `guard` service keeps containers away from cloud
-  metadata addresses.
+- `server.Public` is open to the internet and to previews. `server.Internal`
+  lists private repositories: it stays on the loopback address.
+- `deploy/`: the `guard` service keeps containers away from cloud metadata
+  addresses.
 - Build output shown on pull requests goes through `codeBlock` and `redact`.
   Errors about the host (`stepError.internal`) stay in the log.
 - Archive links are pre-signed: never put one in an error or a log, and never
