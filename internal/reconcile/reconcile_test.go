@@ -625,6 +625,14 @@ func TestWithdrawnApprovalStaysWithdrawn(t *testing.T) {
 			w.gh.getErr = nil
 			w.mustSync(request{retry: true})
 		},
+		"the store fails meanwhile": func(w *world) {
+			down, cancel := context.WithCancel(ctx)
+			cancel()
+			if err := w.r.sync(down, ref, request{revoke: true}); err == nil {
+				t.Error("no error")
+			}
+			w.mustSync(request{retry: true})
+		},
 		"deleting fails": func(w *world) {
 			w.gh.set(spec.PullRequest{Ref: ref, Open: true, HeadSHA: sha1})
 			w.backend.DownErr = errors.New("boom")

@@ -55,6 +55,24 @@ func TestQueueCoalesces(t *testing.T) {
 	}
 }
 
+// Withdrawing cancels approvals given before it, not those given after it.
+func TestMergeRevoke(t *testing.T) {
+	a, b := approval{"x", "a"}, approval{"y", "b"}
+	given, again, revoke := request{approvals: []approval{a}}, request{approvals: []approval{b}}, request{revoke: true}
+	for name, tt := range map[string]struct {
+		got, want request
+	}{
+		"approved, revoked":           {given.merge(revoke), revoke},
+		"revoked, approved":           {revoke.merge(again), request{revoke: true, approvals: []approval{b}}},
+		"approved, revoked, approved": {given.merge(revoke).merge(again), request{revoke: true, approvals: []approval{b}}},
+		"kept from before, revoked":   {given.merge(revoke.merge(again)), request{revoke: true, approvals: []approval{b}}},
+	} {
+		if !reflect.DeepEqual(tt.got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", name, tt.got, tt.want)
+		}
+	}
+}
+
 func event(pr spec.PullRequest, action, label string, user bool) spec.Event {
 	return spec.Event{Action: action, Label: label, SenderIsUser: user, PR: pr}
 }
