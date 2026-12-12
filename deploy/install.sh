@@ -18,7 +18,8 @@ docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is not 
 
 umask 077
 touch .env
-setting() { sed -n "s/^$1=//p" .env | tail -n 1; }
+chmod 600 .env
+setting() { sed -n "s/^$1=//p" .env | tail -n 1 | sed -E "s/^([\"'])(.*)\1\$/\2/"; }
 save() { # NAME VALUE
   local rest
   rest="$(grep -v "^$1=" .env || true)"
@@ -53,7 +54,9 @@ export VERSION
 # Their timestamps would make every build a new image and restart previewd.
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 docker compose up --detach --build --wait --remove-orphans
-if docker compose exec -T caddy sh /etc/caddy/start.sh changed 2>/dev/null; then
+changed="$(docker compose exec -T caddy sh /etc/caddy/start.sh changed)" ||
+  die "deploy/caddy/Caddyfile is not valid. Caddy still runs with the previous one."
+if [ "$changed" = yes ]; then
   docker compose restart caddy # restarts previewd too
 fi
 
@@ -63,6 +66,7 @@ echo "previewd $VERSION is running. Checking $webhook (the first certificate can
 # An unsigned request must be refused by previewd itself.
 status=000
 deadline=$((SECONDS + ${CHECK_SECONDS:-120}))
+command -v curl >/dev/null || { warn "curl is not installed, skipping the check."; deadline=0 status=skipped; }
 while [ "$SECONDS" -lt "$deadline" ]; do
   status="$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST "$webhook" || true)"
   [ "$status" = 401 ] && break
@@ -70,7 +74,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 if [ "$status" = 401 ]; then
   echo "It is reachable and has a valid certificate."
-else
+elif [ "$status" != skipped ]; then
   warn "no answer from previewd there (HTTP $status)."
   warn "Check that $(setting WEBHOOK_HOST) and *.$domain point to this machine and that ports 80 and 443"
   warn "are open. Certificate errors are in: docker compose -f deploy/docker-compose.yml logs caddy"

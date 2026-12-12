@@ -7,16 +7,17 @@
 #   previewd-guard remove  delete the rules
 #
 # BLOCK_CIDRS is a space-separated list of IPv4 ranges. An empty list turns
-# the guard off. Port 53 stays open because some clouds answer DNS on the
-# metadata address.
+# the guard off. DNS stays open because some clouds answer it on the metadata
+# address. The rules cover traffic that Docker forwards, not services of the
+# host itself.
 set -eu
 
 CHAIN=PREVIEWD
 
-# Docker and this container must use the same iptables variant.
+# Finds the iptables variant that Docker uses.
 find_iptables() {
   for ipt in iptables-nft iptables-legacy; do
-    if "$ipt" -w -n -L DOCKER-USER >/dev/null 2>&1; then
+    if "$ipt" -w -C FORWARD -j DOCKER-USER 2>/dev/null; then
       return 0
     fi
   done
@@ -25,13 +26,17 @@ find_iptables() {
   return 1
 }
 
+# Succeeds if the chain has exactly the rules that apply writes.
 check() {
   [ -z "$BLOCK_CIDRS" ] && return 0
   find_iptables || return 1
   "$ipt" -w -C DOCKER-USER -j "$CHAIN" 2>/dev/null || return 1
+  rules=0
   for cidr in $BLOCK_CIDRS; do
-    "$ipt" -w -C "$CHAIN" -d "$cidr" -p tcp ! --dport 53 -j REJECT 2>/dev/null || return 1
+    "$ipt" -w -C "$CHAIN" -d "$cidr" -j REJECT 2>/dev/null || return 1
+    rules=$((rules + 3))
   done
+  [ "$("$ipt" -w -S "$CHAIN" | grep -c '^-A')" = "$rules" ]
 }
 
 remove() {
@@ -42,13 +47,20 @@ remove() {
   done
 }
 
+# Replaces the whole chain at once. If that fails, the old rules stay.
 apply() {
   find_iptables || return 1
-  "$ipt" -w -N "$CHAIN" 2>/dev/null || "$ipt" -w -F "$CHAIN"
-  for cidr in $BLOCK_CIDRS; do
-    "$ipt" -w -A "$CHAIN" -d "$cidr" -p tcp ! --dport 53 -j REJECT
-  done
-  "$ipt" -w -C DOCKER-USER -j "$CHAIN" 2>/dev/null || "$ipt" -w -I DOCKER-USER -j "$CHAIN"
+  {
+    echo "*filter"
+    echo ":$CHAIN - [0:0]"
+    for cidr in $BLOCK_CIDRS; do
+      echo "-A $CHAIN -d $cidr -p udp --dport 53 -j RETURN"
+      echo "-A $CHAIN -d $cidr -p tcp --dport 53 -j RETURN"
+      echo "-A $CHAIN -d $cidr -j REJECT"
+    done
+    echo COMMIT
+  } | "$ipt-restore" -w --noflush || return 1
+  "$ipt" -w -C DOCKER-USER -j "$CHAIN" 2>/dev/null || "$ipt" -w -I DOCKER-USER -j "$CHAIN" || return 1
   echo "guard: containers cannot reach $BLOCK_CIDRS"
 }
 

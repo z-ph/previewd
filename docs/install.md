@@ -3,7 +3,8 @@
 You need:
 
 - A Linux machine with [Docker Engine](https://docs.docker.com/engine/install/)
-  and the Compose plugin, and ports 80 and 443 free and open to the internet.
+  25 or later and the Compose plugin, and ports 80 and 443 free and open to the
+  internet.
   Use a machine of its own: previews run code from pull requests.
   No public address? See [Behind a tunnel](tunnel.md).
 - A wildcard DNS record for the previews, such as
@@ -62,8 +63,8 @@ After you edit that file or `deploy/caddy/Caddyfile`, run the installer again.
 
 ## Disk space
 
-previewd deletes the images a preview no longer uses, and everything of a
-preview when it goes away. Docker limits its build cache by itself; see
+previewd deletes the images that newer builds of a preview replace, and
+everything of a preview when it goes away. Docker limits its build cache by itself; see
 [build garbage collection](https://docs.docker.com/build/cache/garbage-collection/)
 to change the limit. Base images such as `postgres` stay, because previews
 share them; `docker image prune --all` deletes the unused ones.
@@ -74,7 +75,8 @@ Remove the previews first, with `destroy` or by removing the labels, and delete
 the webhook in GitHub. Then, in `deploy/`:
 
 ```sh
-docker compose exec guard previewd-guard remove
+docker compose stop guard
+docker compose run --rm --no-deps guard remove
 docker compose down --volumes --rmi local
 ```
 
@@ -107,8 +109,13 @@ guard does not support. Block the metadata addresses yourself and set
   data in previews.
 - Anyone who can push a branch and add a label can run code in containers on
   this machine. Containers get no host directories, no privileges and limited
-  memory and CPU, but they can open connections to the internet, to services
-  that listen on the machine itself, and to your private network. Add the
-  addresses previews must not reach to `BLOCK_CIDRS`.
+  memory and CPU, but they can open connections:
+  - To the internet and to other machines in your private network. Add the
+    addresses previews must not reach to `BLOCK_CIDRS`.
+  - To services on the machine itself that listen on more than `127.0.0.1`.
+    `BLOCK_CIDRS` does not cover these: bind them to `127.0.0.1` or use the
+    `INPUT` chain of the machine's firewall.
+- The guard covers IPv4. Docker networks have no IPv6 unless you turn it on in
+  the Docker daemon; if you do, block the IPv6 metadata addresses yourself.
 - Pull requests from forks are ignored unless `PREVIEWD_ALLOW_FORKS=true`. Even
   then, only the commit that was current when a person added the label runs.

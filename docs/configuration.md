@@ -26,7 +26,7 @@ The installer asks for these, except for the secret, which it generates.
 | `PREVIEWD_SERVICE_MEMORY` | `1g` | Memory limit of each service. |
 | `PREVIEWD_SERVICE_CPUS` | `1` | CPU limit of each service. |
 | `PREVIEWD_GITHUB_API` | `https://api.github.com` | REST API of a GitHub Enterprise server. |
-| `BLOCK_CIDRS` | `169.254.0.0/16 100.100.100.200/32` | IPv4 ranges that no container on the machine may reach over TCP (DNS on port 53 stays open), separated by spaces. Empty turns the guard off. Do not list ranges that Docker uses for its own networks. |
+| `BLOCK_CIDRS` | `169.254.0.0/16 100.100.100.200/32` | IPv4 ranges that no container on the machine may reach, except for DNS, separated by spaces. It does not cover services of the machine itself, see [Security](install.md#security). Empty turns the guard off. Do not list ranges that Docker uses for its own networks. |
 | `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | Ports on the machine. Change them only [behind a tunnel or another proxy](tunnel.md). |
 | `GOPROXY` | `https://proxy.golang.org,direct` | Go module proxy for building the image. |
 
