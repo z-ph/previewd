@@ -13,6 +13,14 @@ import (
 	"strings"
 )
 
+// ErrRejected marks an archive previewd refuses to extract. Unlike a broken
+// download, trying the same commit again gives the same result.
+var ErrRejected = errors.New("source archive rejected")
+
+func rejectf(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrRejected}, args...)...)
+}
+
 // ExtractLimits bound what a source archive may contain.
 type ExtractLimits struct {
 	MaxFiles int   // entries of any kind; default 100000
@@ -69,7 +77,7 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 			return err
 		}
 		if files++; files > limits.MaxFiles {
-			return fmt.Errorf("archive has more than %d entries", limits.MaxFiles)
+			return rejectf("more than %d entries", limits.MaxFiles)
 		}
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue // GitHub's pax header carrying the commit id
@@ -89,7 +97,7 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 		case tar.TypeReg:
 			// Compare before adding: a forged size could overflow total.
 			if h.Size > limits.MaxBytes-total {
-				return fmt.Errorf("archive is larger than %d bytes", limits.MaxBytes)
+				return rejectf("larger than %d bytes", limits.MaxBytes)
 			}
 			total += h.Size
 			if err := writeFile(root, name, h, tr); err != nil {
@@ -100,7 +108,7 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("archive entry %q: type %q is not allowed", name, h.Typeflag)
+			return rejectf("entry %q: type %q is not allowed", name, h.Typeflag)
 		}
 	}
 }
@@ -110,7 +118,7 @@ const (
 	streamSlack   = 64 << 10 // global header and end-of-archive padding
 )
 
-var errStreamTooLarge = errors.New("archive is too large when decompressed")
+var errStreamTooLarge = rejectf("too large when decompressed")
 
 // cappedReader fails, rather than reporting EOF, once left bytes were read.
 type cappedReader struct {
@@ -138,7 +146,7 @@ func entryName(raw string) (string, error) {
 	}
 	clean := path.Clean(rest)
 	if path.IsAbs(rest) || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsRune(rest, 0) || strings.Contains(rest, `\`) {
-		return "", fmt.Errorf("archive entry %q: invalid path", raw)
+		return "", rejectf("entry %q: invalid path", raw)
 	}
 	return clean, nil
 }
@@ -167,7 +175,7 @@ func writeFile(root *os.Root, name string, h *tar.Header, r io.Reader) error {
 func symlink(root *os.Root, name, target string) error {
 	resolved := path.Clean(path.Join(path.Dir(name), target))
 	if target == "" || path.IsAbs(target) || resolved == ".." || strings.HasPrefix(resolved, "../") {
-		return fmt.Errorf("archive entry %q: symbolic link to %q leaves the repository", name, target)
+		return rejectf("entry %q: symbolic link to %q leaves the repository", name, target)
 	}
 	if dir := path.Dir(name); dir != "." {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
@@ -199,7 +207,7 @@ func verifyLinks(dest string) error {
 		rel, err := filepath.Rel(realDest, resolved)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			name, _ := filepath.Rel(dest, p)
-			return fmt.Errorf("archive entry %q: symbolic link resolves outside the repository", filepath.ToSlash(name))
+			return rejectf("entry %q: symbolic link resolves outside the repository", filepath.ToSlash(name))
 		}
 		return nil
 	})

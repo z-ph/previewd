@@ -1,0 +1,621 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	backendfake "github.com/z-ph/previewd/internal/backend/fake"
+	"github.com/z-ph/previewd/internal/github"
+	proxyfake "github.com/z-ph/previewd/internal/proxy/fake"
+	"github.com/z-ph/previewd/internal/spec"
+	"github.com/z-ph/previewd/internal/store"
+)
+
+var (
+	repo = spec.Repo{Owner: "acme", Name: "app"}
+	ref  = spec.PRRef{Repo: repo, Number: 1}
+	sha1 = strings.Repeat("a", 40)
+	sha2 = strings.Repeat("b", 40)
+	ctx  = context.Background()
+)
+
+const composeFile = `
+services: {web: {image: nginx}}
+x-preview:
+  expose: {service: web, port: 80}
+`
+
+const composeWithInit = composeFile + `  init: {service: web, command: seed}
+`
+
+// fakeGitHub is GitHub as reconcile sees it. Every download has the same
+// compose file.
+type fakeGitHub struct {
+	mu       sync.Mutex
+	prs      map[spec.PRRef]spec.PullRequest
+	compose  string
+	comments []string // every write, oldest first
+	gate     chan struct{}
+	active   int
+	maxSeen  int
+
+	getErr, listErr, downloadErr, commentErr error
+}
+
+func (g *fakeGitHub) set(pr spec.PullRequest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.prs[pr.Ref] = pr
+}
+
+func (g *fakeGitHub) PullRequest(_ context.Context, ref spec.PRRef) (spec.PullRequest, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pr, ok := g.prs[ref]
+	if g.getErr != nil || !ok {
+		return pr, errors.Join(errors.New("get failed"), g.getErr)
+	}
+	return pr, nil
+}
+
+func (g *fakeGitHub) ListLabeled(_ context.Context, repo spec.Repo, label string) ([]spec.PullRequest, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []spec.PullRequest
+	for _, pr := range g.prs {
+		if pr.Ref.Repo == repo && pr.Wanted(label) {
+			out = append(out, pr)
+		}
+	}
+	return out, g.listErr
+}
+
+func (g *fakeGitHub) Download(ctx context.Context, _ spec.Repo, _, dest string) error {
+	g.mu.Lock()
+	g.active++
+	g.maxSeen = max(g.maxSeen, g.active)
+	gate, err, file := g.gate, g.downloadErr, g.compose
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.active--
+		g.mu.Unlock()
+	}()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		return err
+	}
+	if file == "" {
+		return nil
+	}
+	if err := os.Mkdir(filepath.Join(dest, ".preview"), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dest, ".preview", "compose.yml"), []byte(file), 0o644)
+}
+
+func (g *fakeGitHub) UpsertComment(_ context.Context, _ spec.PRRef, id int64, body string) (int64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.commentErr != nil {
+		return 0, g.commentErr
+	}
+	g.comments = append(g.comments, body)
+	if id == 0 {
+		id = 77
+	}
+	return id, nil
+}
+
+func (g *fakeGitHub) last() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.comments) == 0 {
+		return ""
+	}
+	return g.comments[len(g.comments)-1]
+}
+
+type world struct {
+	t       *testing.T
+	gh      *fakeGitHub
+	store   *store.Store
+	backend *backendfake.Backend
+	proxy   *proxyfake.Proxy
+	r       *Reconciler
+	opts    Options
+}
+
+func newWorld(t *testing.T, change func(*Options)) *world {
+	t.Helper()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	w := &world{
+		t: t, store: st, backend: &backendfake.Backend{}, proxy: &proxyfake.Proxy{},
+		gh: &fakeGitHub{prs: map[spec.PRRef]spec.PullRequest{}, compose: composeFile},
+	}
+	w.opts = Options{GitHub: w.gh, Store: st, Backend: w.backend, Proxy: w.proxy,
+		Repos: []spec.Repo{repo}, Domain: "example.com", WorkDir: filepath.Join(t.TempDir(), "work")}
+	if change != nil {
+		change(&w.opts)
+	}
+	w.restart()
+	return w
+}
+
+// restart replaces the reconciler, as a restarted previewd would.
+func (w *world) restart() {
+	w.t.Helper()
+	r, err := New(w.opts)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.r = r
+}
+
+func labeled(ref spec.PRRef, sha string) spec.PullRequest {
+	return spec.PullRequest{Ref: ref, HeadSHA: sha, HeadRepo: ref.Repo, Open: true, Labels: []string{"preview"}}
+}
+
+func forked(sha string) spec.PullRequest {
+	pr := labeled(ref, sha)
+	pr.HeadRepo = spec.Repo{Owner: "mallory", Name: "app"}
+	return pr
+}
+
+func (w *world) sync(req request) error { return w.r.sync(ctx, ref, req) }
+
+func (w *world) mustSync(req request) {
+	w.t.Helper()
+	if err := w.sync(req); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) preview() spec.Preview {
+	w.t.Helper()
+	p, err := w.store.Get(ctx, ref)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return p
+}
+
+func (w *world) wantStatus(s spec.Status) spec.Preview {
+	w.t.Helper()
+	p := w.preview()
+	if p.Status != s {
+		w.t.Fatalf("status = %s (%s), want %s", p.Status, p.Error, s)
+	}
+	return p
+}
+
+func (w *world) wantComment(parts ...string) {
+	w.t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(w.gh.last(), part) {
+			w.t.Errorf("comment %q does not contain %q", w.gh.last(), part)
+		}
+	}
+}
+
+func (w *world) wantGone() {
+	w.t.Helper()
+	if _, err := w.store.Get(ctx, ref); !errors.Is(err, store.ErrNotFound) {
+		w.t.Errorf("row still there: %v", err)
+	}
+	if _, ok := w.backend.Get(ref); ok {
+		w.t.Error("backend still runs the preview")
+	}
+	if routes := w.proxy.Routes(); len(routes) != 0 {
+		w.t.Errorf("routes left: %v", routes)
+	}
+}
+
+func (w *world) ups() int {
+	p, _ := w.backend.Get(ref)
+	return p.Ups
+}
+
+func TestNewValidates(t *testing.T) {
+	w := newWorld(t, nil)
+	for name, change := range map[string]func(*Options){
+		"store":   func(o *Options) { o.Store = nil },
+		"repos":   func(o *Options) { o.Repos = nil },
+		"domain":  func(o *Options) { o.Domain = "" },
+		"workdir": func(o *Options) { o.WorkDir = "relative" },
+	} {
+		o := w.opts
+		change(&o)
+		if _, err := New(o); err == nil {
+			t.Errorf("missing %s accepted", name)
+		}
+	}
+}
+
+func TestLifecycle(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.compose = composeWithInit
+	host := ref.Host("example.com")
+
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	p := w.wantStatus(spec.StatusReady)
+	if p.HeadSHA != sha1 || p.URL != "https://"+host || p.CommentID != 77 || !p.Initialized {
+		t.Fatalf("preview %+v", p)
+	}
+	if got := w.proxy.Routes()[host]; got == "" || got != p.Upstream {
+		t.Fatalf("route %q, upstream %q", got, p.Upstream)
+	}
+	w.wantComment("ready", p.URL, short(sha1))
+	if entries, _ := os.ReadDir(w.opts.WorkDir); len(entries) != 0 {
+		t.Errorf("sources left behind: %v", entries)
+	}
+
+	// A push updates in place and does not seed again.
+	w.gh.set(labeled(ref, sha2))
+	w.mustSync(request{})
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha2 {
+		t.Fatalf("preview %+v", p)
+	}
+	if b, _ := w.backend.Get(ref); b.Ups != 2 || b.Inits != 1 {
+		t.Fatalf("ups %d, inits %d", b.Ups, b.Inits)
+	}
+
+	// Nothing changed: no deploy, no comment edit.
+	edits := len(w.gh.comments)
+	w.mustSync(request{})
+	if w.ups() != 2 || len(w.gh.comments) != edits {
+		t.Errorf("idle pass: ups %d, comment edits %d -> %d", w.ups(), edits, len(w.gh.comments))
+	}
+
+	pr := labeled(ref, sha2)
+	pr.Labels = nil
+	w.gh.set(pr)
+	w.mustSync(request{})
+	w.wantGone()
+	w.wantComment("deleted")
+}
+
+func TestClosedAndNeverWanted(t *testing.T) {
+	w := newWorld(t, nil)
+	pr := labeled(ref, sha1)
+	pr.Open = false
+	w.gh.set(pr)
+	w.mustSync(request{})
+	if len(w.backend.Calls()) != 0 || len(w.gh.comments) != 0 {
+		t.Fatalf("touched a pull request without a preview: %v %v", w.backend.Calls(), w.gh.comments)
+	}
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	w.gh.set(pr)
+	w.mustSync(request{})
+	w.wantGone()
+}
+
+func TestDownloadFailureRetries(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.gh.downloadErr = errors.New("TLS handshake timeout")
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	w.wantComment("download failed: TLS handshake timeout", "tries again by itself")
+	w.gh.downloadErr = nil
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestPermanentFailures(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breakIt func(*world)
+		want    string
+	}{
+		"rejected archive": {func(w *world) { w.gh.downloadErr = fmt.Errorf("extract: %w", github.ErrRejected) }, "download failed"},
+		"no compose file":  {func(w *world) { w.gh.compose = "" }, "invalid .preview/compose.yml"},
+		"build":            {func(w *world) { w.backend.UpErr = errors.New("exit status 1") }, "deploy failed: exit status 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, nil)
+			w.gh.set(labeled(ref, sha1))
+			tt.breakIt(w)
+			if err := w.sync(request{}); err == nil {
+				t.Fatal("no error")
+			}
+			w.wantStatus(spec.StatusFailed)
+			w.wantComment(tt.want, "Push a fix")
+			w.gh.compose, w.gh.downloadErr, w.backend.UpErr = composeFile, nil, nil
+
+			w.mustSync(request{})
+			w.wantStatus(spec.StatusFailed) // same commit: not tried again
+			w.mustSync(request{retry: true})
+			w.wantStatus(spec.StatusReady) // label re-added
+		})
+	}
+}
+
+func TestFailedUpdateKeepsOldRoute(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	w.gh.set(labeled(ref, sha2))
+	w.backend.UpErr = errors.New("boom")
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	host := ref.Host("example.com")
+	if err := w.proxy.RemoveRoute(ctx, host); err != nil { // the proxy restarted
+		t.Fatal(err)
+	}
+	w.mustSync(request{})
+	if w.proxy.Routes()[host] == "" {
+		t.Error("route to the running version not restored")
+	}
+}
+
+func TestRoutingFailure(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.compose = composeWithInit
+	w.gh.set(labeled(ref, sha1))
+	w.proxy.AddErr = errors.New("connection refused")
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	w.wantComment("routing failed", "tries again by itself")
+	w.proxy.AddErr = nil
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+	if b, _ := w.backend.Get(ref); b.Inits != 1 {
+		t.Errorf("init ran %d times", b.Inits)
+	}
+
+	// Restarted proxy with a healthy preview.
+	w.proxy.AddErr = errors.New("connection refused")
+	if err := w.sync(request{}); err == nil {
+		t.Error("route repair failure not reported")
+	}
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestNotRunning(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+
+	w.backend.StatusErr = errors.New("cannot connect to docker")
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	if p := w.wantStatus(spec.StatusReady); w.ups() != 1 {
+		t.Fatalf("redeployed while docker was unreachable: %+v", p)
+	}
+	w.backend.StatusErr = nil
+	if err := w.backend.Down(ctx, ref); err != nil { // containers disappeared
+		t.Fatal(err)
+	}
+	w.mustSync(request{})
+	if w.ups() != 1 {
+		t.Error("not redeployed")
+	}
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestInterruptedDeployResumes(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	stop, cancel := context.WithCancel(ctx)
+	w.gh.gate = make(chan struct{})
+	done := make(chan error)
+	go func() { done <- w.r.sync(stop, ref, request{}) }()
+	waitFor(t, func() bool { w.gh.mu.Lock(); defer w.gh.mu.Unlock(); return w.gh.active == 1 })
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusDeploying)
+
+	w.gh.gate = nil
+	if err := os.MkdirAll(filepath.Join(w.opts.WorkDir, ref.Project(), "junk"), 0o700); err != nil { // crash leftovers
+		t.Fatal(err)
+	}
+	w.restart()
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestDeployTimeout(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.DeployTimeout = 20 * time.Millisecond })
+	w.gh.set(labeled(ref, sha1))
+	w.gh.gate = make(chan struct{})
+	if err := w.sync(request{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	w.wantStatus(spec.StatusFailed)
+}
+
+func TestForks(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(forked(sha1))
+	w.mustSync(request{approve: sha1, retry: true})
+	w.wantStatus(spec.StatusBlocked)
+	w.wantComment("disabled for pull requests from forks")
+
+	w = newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.compose = composeWithInit
+	w.gh.set(forked(sha1))
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusBlocked)
+	w.wantComment("approval", short(sha1))
+	if len(w.backend.Calls()) != 0 {
+		t.Fatalf("ran unapproved code: %v", w.backend.Calls())
+	}
+
+	w.mustSync(request{approve: sha1, retry: true})
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 {
+		t.Fatalf("preview %+v", p)
+	}
+	// A push after the approval is announced but not deployed.
+	w.gh.set(forked(sha2))
+	w.mustSync(request{})
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha1 || w.ups() != 1 {
+		t.Fatalf("deployed an unapproved commit: %+v", p)
+	}
+	w.wantComment(short(sha1), "newer commit", short(sha2))
+	w.mustSync(request{approve: sha2, retry: true})
+	if p := w.wantStatus(spec.StatusReady); p.HeadSHA != sha2 {
+		t.Fatalf("preview %+v", p)
+	}
+
+	// Forks get disabled: everything is released, and a later preview is
+	// seeded again because its volumes are new.
+	w.opts.AllowForks = false
+	w.restart()
+	w.mustSync(request{})
+	if p := w.wantStatus(spec.StatusBlocked); p.Host != "" || p.Initialized {
+		t.Fatalf("preview %+v", p)
+	}
+	if _, ok := w.backend.Get(ref); ok || len(w.proxy.Routes()) != 0 {
+		t.Fatal("resources not released")
+	}
+	w.opts.AllowForks = true
+	w.restart()
+	w.mustSync(request{})
+	if b, _ := w.backend.Get(ref); b.Inits != 1 {
+		t.Errorf("new volumes not seeded")
+	}
+}
+
+func TestApprovalSurvivesGitHubOutage(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.AllowForks = true })
+	w.gh.set(forked(sha1))
+	w.gh.getErr = errors.New("502")
+	if err := w.sync(request{approve: sha1, retry: true}); err == nil {
+		t.Fatal("no error")
+	}
+	w.gh.getErr = nil
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestDeleteFailureRetries(t *testing.T) {
+	for name, set := range map[string]func(*world, error){
+		"backend": func(w *world, err error) { w.backend.DownErr = err },
+		"proxy":   func(w *world, err error) { w.proxy.RemoveErr = err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(o *Options) { o.AllowForks = true })
+			w.gh.set(forked(sha1))
+			w.mustSync(request{approve: sha1})
+			set(w, errors.New("boom"))
+
+			w.opts.AllowForks = false
+			w.restart()
+			if err := w.sync(request{}); err == nil { // block
+				t.Fatal("no error")
+			}
+			w.gh.set(spec.PullRequest{Ref: ref})
+			if err := w.sync(request{}); err == nil { // teardown
+				t.Fatal("no error")
+			}
+			w.wantStatus(spec.StatusFailed)
+			w.wantComment("delete failed", "tries again by itself")
+			set(w, nil)
+			w.mustSync(request{})
+			w.wantGone()
+		})
+	}
+}
+
+func TestLimit(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.MaxPreviews = 1 })
+	other := spec.PRRef{Repo: repo, Number: 2}
+	w.gh.set(labeled(other, sha1))
+	if err := w.r.sync(ctx, other, request{}); err != nil {
+		t.Fatal(err)
+	}
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusBlocked)
+	w.wantComment("limit of 1 previews")
+	w.gh.set(labeled(other, sha2)) // an existing preview may still update
+	if err := w.r.sync(ctx, other, request{}); err != nil {
+		t.Fatal(err)
+	}
+	w.gh.set(spec.PullRequest{Ref: other})
+	if err := w.r.sync(ctx, other, request{}); err != nil {
+		t.Fatal(err)
+	}
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestRepoNoLongerServed(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	w.opts.Repos = []spec.Repo{{Owner: "acme", Name: "other"}}
+	w.restart()
+	w.gh.getErr = errors.New("no access")
+	w.mustSync(request{})
+	w.wantGone()
+	w.mustSync(request{}) // already gone
+}
+
+func TestGitHubErrorKeepsPreview(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	w.gh.getErr = errors.New("502")
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestCommentFailureIsRetried(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.commentErr = errors.New("rate limited")
+	w.gh.set(labeled(ref, sha1))
+	w.mustSync(request{})
+	if p := w.wantStatus(spec.StatusReady); p.CommentID != 0 {
+		t.Fatalf("comment id %d", p.CommentID)
+	}
+	w.gh.commentErr = nil
+	w.mustSync(request{})
+	w.wantComment("ready")
+	if w.preview().CommentID != 77 {
+		t.Error("comment id not stored")
+	}
+}
+
+func TestClosedStore(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.set(labeled(ref, sha1))
+	w.store.Close()
+	if err := w.sync(request{}); err == nil {
+		t.Error("no error")
+	}
+	w.r.resync(ctx) // logs, does not panic
+}

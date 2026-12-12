@@ -83,5 +83,10 @@ or previewd's secrets:
 - `github` verifies webhook signatures before parsing, and extracts source
   archives through `os.Root` with entry and size limits. Only directories,
   regular files and symlinks that stay inside the checkout are accepted.
+- Code from a fork runs only with `AllowForks`, and only the commit a person
+  approved by adding the label. Labels added by bots approve nothing.
+- `server.Internal` lists private repositories and answers Caddy's certificate
+  question. Never route it from the internet or put it on the preview network.
+- Build output shown on pull requests goes through `codeBlock` and `redact`.
 - Archive links are pre-signed: never put one in an error or a log, and never
   send the API token to the download host.

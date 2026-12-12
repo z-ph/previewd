@@ -10,7 +10,8 @@ clash), and posts the address as a
 comment on the pull request. Pushing new commits updates the preview; removing the
 label, closing or merging the pull request deletes it.
 
-> Status: under construction (MVP). Not ready for use yet.
+> Status: under construction (MVP). The service runs, but there is no installer or
+> setup guide yet. `previewd help` lists the commands and settings.
 
 ## How it works
 
