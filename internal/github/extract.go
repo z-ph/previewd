@@ -36,7 +36,7 @@ func (l ExtractLimits) withDefaults() ExtractLimits {
 //     previously extracted symbolic links can reach outside it;
 //   - only directories, regular files and symbolic links whose target stays
 //     inside the tree are accepted; hard links, devices and FIFOs fail;
-//   - entry count and total size are bounded;
+//   - entry count, total size and the decompressed stream are bounded;
 //   - permissions are normalised to 0644/0755 (no setuid, no world-write).
 func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 	limits = limits.withDefaults()
@@ -54,7 +54,10 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 	}
 	defer root.Close()
 
-	tr := tar.NewReader(zr)
+	// archive/tar consumes extended headers without returning them, so the
+	// per-entry limits below cannot see them: cap the whole stream as well.
+	overhead := int64(limits.MaxFiles)*entryOverhead + streamSlack
+	tr := tar.NewReader(&cappedReader{r: zr, left: limits.MaxBytes + overhead})
 	var files int
 	var total int64
 	for {
@@ -100,6 +103,31 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 			return fmt.Errorf("archive entry %q: type %q is not allowed", name, h.Typeflag)
 		}
 	}
+}
+
+const (
+	entryOverhead = 4 << 10  // headers, long path names and padding of one entry
+	streamSlack   = 64 << 10 // global header and end-of-archive padding
+)
+
+var errStreamTooLarge = errors.New("archive is too large when decompressed")
+
+// cappedReader fails, rather than reporting EOF, once left bytes were read.
+type cappedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errStreamTooLarge
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
 }
 
 // entryName strips the top-level directory and validates the rest.

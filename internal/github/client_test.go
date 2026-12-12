@@ -35,6 +35,7 @@ type fakeGitHub struct {
 	requests []string
 	tarball  []byte
 	dlDelay  time.Duration
+	apiDelay time.Duration // before answering with the archive link
 	srv      *httptest.Server
 }
 
@@ -133,6 +134,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c["body"] = req["body"]
 		writeJSON(map[string]any{"id": id})
 	case r.Method == "GET" && r.URL.Path == "/repos/o/r/tarball/"+sha:
+		time.Sleep(f.apiDelay)
 		http.Redirect(w, r, f.srv.URL+"/dl/archive.tgz?token=SECRET", http.StatusFound)
 	case r.Method == "GET" && r.URL.Path == "/repos/o/r/tarball/"+strings.Repeat("f", 40):
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -323,5 +325,18 @@ func TestDownloadHasItsOwnTimeout(t *testing.T) {
 		if (err == nil) != tt.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestDownloadBoundsArchiveLink(t *testing.T) {
+	f, _ := newFake(t)
+	f.apiDelay = time.Second
+	c, err := New(Options{Token: "t0ken", BaseURL: f.srv.URL, DownloadTimeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Download(context.Background(), repo, sha, filepath.Join(t.TempDir(), "src"))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -69,6 +69,8 @@ func TestExtractRejects(t *testing.T) {
 		{"too many files", []tar.Header{file("top/a", ""), file("top/b", ""), file("top/c", "")}, ExtractLimits{MaxFiles: 2}, "more than 2 entries"},
 		{"too large", []tar.Header{file("top/a", "12345"), file("top/b", "67890")}, ExtractLimits{MaxBytes: 8}, "larger than 8 bytes"},
 		{"too many global headers", []tar.Header{globalHeader, globalHeader, globalHeader}, ExtractLimits{MaxFiles: 2}, "more than 2 entries"},
+		{"huge metadata", []tar.Header{{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader,
+			PAXRecords: map[string]string{"comment": strings.Repeat("x", 200<<10)}}}, ExtractLimits{MaxFiles: 2, MaxBytes: 8}, "too large when decompressed"},
 		{"duplicate file", []tar.Header{file("top/a", "1"), file("top/a", "2")}, ExtractLimits{}, "exists"},
 	}
 	for _, tt := range tests {

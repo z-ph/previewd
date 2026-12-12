@@ -34,8 +34,8 @@ type Options struct {
 	// HTTPClient for API calls; its Timeout bounds each call. Default: 30s.
 	// Downloads use the same transport with DownloadTimeout instead.
 	HTTPClient *http.Client
-	// DownloadTimeout bounds fetching and extracting one source archive.
-	// Default 10 minutes.
+	// DownloadTimeout bounds one Download from looking up the archive link
+	// to extracting the last file. Default 10 minutes.
 	DownloadTimeout time.Duration
 	// BaseURL of the REST API, for tests or GitHub Enterprise. Default api.github.com.
 	BaseURL string
@@ -47,6 +47,7 @@ type Options struct {
 type Client struct {
 	gh       *gh.Client
 	download *http.Client // unauthenticated: archive links are pre-signed
+	dlLimit  time.Duration
 	limits   ExtractLimits
 	loginMu  sync.Mutex
 	login    string // authenticated user, resolved lazily
@@ -65,7 +66,7 @@ func New(o Options) (*Client, error) {
 		o.DownloadTimeout = 10 * time.Minute
 	}
 	download := *o.HTTPClient
-	download.Timeout = o.DownloadTimeout
+	download.Timeout = 0 // Download sets a deadline on the context
 	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(o.HTTPClient), gh.WithAuthToken(o.Token), gh.WithUserAgent("previewd")}
 	if o.BaseURL != "" {
 		base := strings.TrimRight(o.BaseURL, "/") + "/"
@@ -75,7 +76,7 @@ func New(o Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("github: %w", err)
 	}
-	return &Client{gh: c, download: &download, limits: o.Extract.withDefaults(), pageSize: 100}, nil
+	return &Client{gh: c, download: &download, dlLimit: o.DownloadTimeout, limits: o.Extract.withDefaults(), pageSize: 100}, nil
 }
 
 func notFound(resp *gh.Response, err error) error {
@@ -217,6 +218,10 @@ func (c *Client) Download(ctx context.Context, repo spec.Repo, sha, dest string)
 	if !shaRE.MatchString(sha) {
 		return fmt.Errorf("github: %q is not a commit sha", sha)
 	}
+	// The deadline must cover GetArchiveLink too: it talks to the transport
+	// directly, so the API client's Timeout does not apply to it.
+	ctx, cancel := context.WithTimeout(ctx, c.dlLimit)
+	defer cancel()
 	link, resp, err := c.gh.Repositories.GetArchiveLink(ctx, repo.Owner, repo.Name, gh.Tarball,
 		&gh.RepositoryContentGetOptions{Ref: sha}, 0)
 	if err != nil {
