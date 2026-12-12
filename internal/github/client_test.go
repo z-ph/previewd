@@ -300,8 +300,8 @@ func TestDownload(t *testing.T) {
 		}
 	}
 	f.tarball = []byte("not gzip")
-	if err := c.Download(ctx, repo, sha, filepath.Join(t.TempDir(), "src")); err == nil {
-		t.Error("bad archive accepted")
+	if err := c.Download(ctx, repo, sha, filepath.Join(t.TempDir(), "src")); err == nil || errors.Is(err, ErrRejected) {
+		t.Errorf("a garbled download must fail and stay retryable: %v", err)
 	}
 }
 

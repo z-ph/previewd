@@ -10,9 +10,11 @@ func TestStatusRunning(t *testing.T) {
 		{Status{}, false},
 		{Status{Services: []ServiceState{{State: "running"}}}, true},
 		{Status{Services: []ServiceState{{State: "running", Health: "healthy"}, {State: "running"}}}, true},
-		{Status{Services: []ServiceState{{State: "running", Health: "starting"}}}, false},
-		{Status{Services: []ServiceState{{State: "running", Health: "unhealthy"}}}, false},
+		{Status{Services: []ServiceState{{State: "running", Health: "unhealthy"}}}, true},
 		{Status{Services: []ServiceState{{State: "running"}, {State: "exited"}}}, false},
+		{Status{Services: []ServiceState{{State: "running"}, {State: "restarting"}}}, false},
+		{Status{Services: []ServiceState{{State: "running"}, {State: "exited", Done: true}}}, true},
+		{Status{Services: []ServiceState{{State: "exited", Done: true}}}, false},
 	}
 	for _, tt := range tests {
 		if got := tt.st.Running(); got != tt.want {

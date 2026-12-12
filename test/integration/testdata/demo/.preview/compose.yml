@@ -7,7 +7,9 @@ services:
       LEAK: ${IT_SECRET:-not-leaked}
     volumes:
       - data:/www/data
-    depends_on: [cache]
+    depends_on:
+      cache: {condition: service_started}
+      migrate: {condition: service_completed_successfully}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
       interval: 1s
@@ -15,6 +17,9 @@ services:
   cache:
     image: busybox:1.37
     command: ["sleep", "infinity"]
+  migrate: # one-shot: exits before web starts
+    image: busybox:1.37
+    command: ["true"]
 volumes:
   data: {}
 x-preview:

@@ -51,6 +51,7 @@ type ServiceState struct {
 	Service string
 	State   string // e.g. running, exited, restarting
 	Health  string // healthy, unhealthy, starting, or empty without a healthcheck
+	Done    bool   // a one-shot service (a migration, say) that finished as intended
 }
 
 // Status is the state of all containers of a preview.
@@ -58,16 +59,18 @@ type Status struct {
 	Services []ServiceState
 }
 
-// Running reports whether the preview has containers and all of them are
-// running and not unhealthy.
+// Running reports whether the preview has running containers and no service
+// has stopped. Health does not count: Up has seen every service healthy, and
+// a check that fails for a moment is no reason to act.
 func (s Status) Running() bool {
-	if len(s.Services) == 0 {
-		return false
-	}
+	running := false
 	for _, svc := range s.Services {
-		if svc.State != "running" || (svc.Health != "" && svc.Health != "healthy") {
+		switch {
+		case svc.State == "running":
+			running = true
+		case !svc.Done:
 			return false
 		}
 	}
-	return true
+	return running
 }

@@ -18,9 +18,10 @@ type Repo struct {
 // String returns "owner/name".
 func (r Repo) String() string { return r.Owner + "/" + r.Name }
 
-// ParseRepo parses "owner/name".
+// ParseRepo parses "owner/name". GitHub names are case-insensitive; the
+// result is lower-cased so that one repository has one identity.
 func ParseRepo(s string) (Repo, error) {
-	owner, name, ok := strings.Cut(s, "/")
+	owner, name, ok := strings.Cut(strings.ToLower(s), "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
 		return Repo{}, fmt.Errorf("invalid repository %q: want owner/name", s)
 	}
@@ -35,6 +36,17 @@ type PRRef struct {
 
 // String returns "owner/name#n".
 func (p PRRef) String() string { return p.Repo.String() + "#" + strconv.Itoa(p.Number) }
+
+// ParsePRRef parses "owner/name#n".
+func ParsePRRef(s string) (PRRef, error) {
+	repo, number, _ := strings.Cut(s, "#")
+	r, err := ParseRepo(repo)
+	n, nerr := strconv.Atoi(number)
+	if err != nil || nerr != nil || n <= 0 {
+		return PRRef{}, fmt.Errorf("invalid pull request %q: want owner/name#number", s)
+	}
+	return PRRef{Repo: r, Number: n}, nil
+}
 
 // Project returns the compose project name for the pull request:
 // "<owner>-<repo>-<hash>-pr-<n>", lower-cased and restricted to the
@@ -175,13 +187,16 @@ type Preview struct {
 	Status    Status
 	Host      string // e.g. pr-12-app.preview.example.com
 	URL       string // e.g. https://pr-12-app.preview.example.com
-	Error     string // reason of the last failure, empty when healthy
+	Upstream  string // "host:port" the proxy routes Host to, empty until first deployed
+	Error     string // why it is failed or blocked, empty when healthy
 	CommentID int64  // id of previewd's comment on the pull request, 0 if none yet
 	// ApprovedSHA is the fork commit a maintainer approved by adding the
 	// preview label; empty for same-repository pull requests.
 	ApprovedSHA string
-	// Initialized is set once the init hook has run successfully.
+	// Initialized is set once the init hook has run on the current volumes.
 	Initialized bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Retry allows another attempt at a commit that already failed.
+	Retry     bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }

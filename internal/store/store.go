@@ -86,6 +86,8 @@ var migrations = []string{
 	CREATE UNIQUE INDEX previews_host ON previews (host) WHERE host != '';`,
 	`ALTER TABLE previews ADD COLUMN approved_sha TEXT NOT NULL DEFAULT '';
 	ALTER TABLE previews ADD COLUMN initialized INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE previews ADD COLUMN upstream TEXT NOT NULL DEFAULT '';
+	ALTER TABLE previews ADD COLUMN retry INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -114,7 +116,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-const columns = `owner, repo, number, head_sha, status, host, url, error, comment_id, approved_sha, initialized, created_at, updated_at`
+const columns = `owner, repo, number, head_sha, status, host, url, error, comment_id, approved_sha, initialized, upstream, retry, created_at, updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -125,7 +127,7 @@ func scan(row scanner) (spec.Preview, error) {
 		created, updated int64
 	)
 	err := row.Scan(&p.Ref.Repo.Owner, &p.Ref.Repo.Name, &p.Ref.Number, &p.HeadSHA, &status,
-		&p.Host, &p.URL, &p.Error, &p.CommentID, &p.ApprovedSHA, &p.Initialized, &created, &updated)
+		&p.Host, &p.URL, &p.Error, &p.CommentID, &p.ApprovedSHA, &p.Initialized, &p.Upstream, &p.Retry, &created, &updated)
 	if err != nil {
 		return spec.Preview{}, err
 	}
@@ -160,15 +162,16 @@ func (s *Store) Put(ctx context.Context, p spec.Preview) (spec.Preview, error) {
 	p.Host = spec.NormalizeHost(p.Host)
 	now := s.now().UTC().Truncate(time.Millisecond)
 	row := s.db.QueryRowContext(ctx, `
-		INSERT INTO previews (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO previews (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (owner, repo, number) DO UPDATE SET
 			head_sha = excluded.head_sha, status = excluded.status, host = excluded.host,
 			url = excluded.url, error = excluded.error, comment_id = excluded.comment_id,
 			approved_sha = excluded.approved_sha, initialized = excluded.initialized,
+			upstream = excluded.upstream, retry = excluded.retry,
 			updated_at = excluded.updated_at
 		RETURNING `+columns,
 		p.Ref.Repo.Owner, p.Ref.Repo.Name, p.Ref.Number, p.HeadSHA, string(p.Status),
-		p.Host, p.URL, p.Error, p.CommentID, p.ApprovedSHA, p.Initialized, now.UnixMilli(), now.UnixMilli())
+		p.Host, p.URL, p.Error, p.CommentID, p.ApprovedSHA, p.Initialized, p.Upstream, p.Retry, now.UnixMilli(), now.UnixMilli())
 	stored, err := scan(row)
 	if err != nil {
 		return spec.Preview{}, fmt.Errorf("put %v: %w", p.Ref, err)

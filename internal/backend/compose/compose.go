@@ -316,18 +316,48 @@ func (b *Backend) Status(ctx context.Context, ref spec.PRRef) (backend.Status, e
 	if err := b.run(ctx, dir, out, false, append(args, "ps", "--all", "--format", "json")...); err != nil {
 		return backend.Status{}, err
 	}
-	return parsePS(out.Bytes())
+	return parsePS(out.Bytes(), oneShots(filepath.Join(b.stateDir(ref), modelFile)))
+}
+
+// oneShots returns the services of the generated model that another service
+// waits for with service_completed_successfully. They are the only ones that
+// may exit: `up --wait` fails when any other service does.
+func oneShots(modelPath string) map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(modelPath)
+	if err != nil {
+		return out // not deployed by this previewd: nothing is known to be one-shot
+	}
+	var m struct {
+		Services map[string]struct {
+			DependsOn map[string]struct {
+				Condition string `json:"condition"`
+			} `json:"depends_on"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return out
+	}
+	for _, svc := range m.Services {
+		for name, dep := range svc.DependsOn {
+			if dep.Condition == "service_completed_successfully" {
+				out[name] = true
+			}
+		}
+	}
+	return out
 }
 
 type psEntry struct {
-	Service string `json:"Service"`
-	State   string `json:"State"`
-	Health  string `json:"Health"`
+	Service  string `json:"Service"`
+	State    string `json:"State"`
+	Health   string `json:"Health"`
+	ExitCode int    `json:"ExitCode"`
 }
 
 // parsePS accepts both formats `docker compose ps --format json` has used:
 // one JSON array, or one JSON object per line.
-func parsePS(out []byte) (backend.Status, error) {
+func parsePS(out []byte, oneShot map[string]bool) (backend.Status, error) {
 	var entries []psEntry
 	out = bytes.TrimSpace(out)
 	if bytes.HasPrefix(out, []byte("[")) {
@@ -351,7 +381,10 @@ func parsePS(out []byte) (backend.Status, error) {
 	}
 	var st backend.Status
 	for _, e := range entries {
-		st.Services = append(st.Services, backend.ServiceState{Service: e.Service, State: e.State, Health: e.Health})
+		st.Services = append(st.Services, backend.ServiceState{
+			Service: e.Service, State: e.State, Health: e.Health,
+			Done: e.State == "exited" && e.ExitCode == 0 && oneShot[e.Service],
+		})
 	}
 	return st, nil
 }

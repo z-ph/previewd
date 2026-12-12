@@ -10,9 +10,24 @@ func TestParseRepo(t *testing.T) {
 	if err != nil || r != (Repo{Owner: "z-ph", Name: "previewd"}) || r.String() != "z-ph/previewd" {
 		t.Fatalf("got %+v, %v", r, err)
 	}
+	if r, err := ParseRepo("Z-PH/PreviewD"); err != nil || r.String() != "z-ph/previewd" {
+		t.Errorf("not normalised: %v, %v", r, err)
+	}
 	for _, bad := range []string{"", "a", "a/", "/b", "a/b/c"} {
 		if _, err := ParseRepo(bad); err == nil {
 			t.Errorf("ParseRepo(%q) succeeded", bad)
+		}
+	}
+}
+
+func TestParsePRRef(t *testing.T) {
+	ref, err := ParsePRRef("Acme/App#12")
+	if err != nil || ref.String() != "acme/app#12" {
+		t.Fatalf("got %v, %v", ref, err)
+	}
+	for _, bad := range []string{"", "12", "acme/app", "acme/app#", "acme/app#0", "acme/app#-1", "acme#1", "acme/app#1x"} {
+		if _, err := ParsePRRef(bad); err == nil {
+			t.Errorf("ParsePRRef(%q) succeeded", bad)
 		}
 	}
 }

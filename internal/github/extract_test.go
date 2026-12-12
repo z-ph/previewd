@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -81,6 +82,9 @@ func TestExtractRejects(t *testing.T) {
 			t.Cleanup(func() { os.RemoveAll(dest) })
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if permanent := tt.name != "duplicate file"; errors.Is(err, ErrRejected) != permanent {
+				t.Errorf("rejected = %v, want %v: %v", !permanent, permanent, err)
 			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "evil")); err == nil {
 				t.Fatal("file written outside dest")
