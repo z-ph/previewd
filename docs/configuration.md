@@ -20,7 +20,7 @@ The installer asks for these, except for the secret, which it generates.
 | Variable | Default | Meaning |
 | -------- | ------- | ------- |
 | `PREVIEWD_LABEL` | `preview` | Label that opts a pull request in. |
-| `PREVIEWD_ALLOW_FORKS` | `false` | Deploy the fork commit that a person approved by adding the label. To approve a newer commit, remove the label and add it again. |
+| `PREVIEWD_ALLOW_FORKS` | `false` | Deploy commits from forks that a maintainer approved with a comment, see [Pull requests from forks](repository.md#pull-requests-from-forks). |
 | `PREVIEWD_MAX_PREVIEWS` | `20` | Previews that may exist at once. |
 | `PREVIEWD_MAX_DEPLOYS` | `2` | Deployments that may run at once. |
 | `PREVIEWD_SERVICE_MEMORY` | `1g` | Memory limit of each service. |

@@ -95,8 +95,9 @@ certificate was refused. Caddy tries Let's Encrypt first and then ZeroSSL:
 
 **GitHub reports a failed delivery.** Open *Settings > Webhooks > Recent
 Deliveries*. 401 means that the secret differs from `PREVIEWD_WEBHOOK_SECRET`.
-Nothing is lost: previewd also looks for labeled pull requests every five
-minutes.
+previewd also looks for labeled pull requests every five minutes, so only a
+comment that [approves a commit](repository.md#pull-requests-from-forks) gets
+lost: write it again.
 
 **`guard` is unhealthy.** Docker uses its nftables firewall backend, which the
 guard does not support. Block the metadata addresses yourself and set
@@ -117,5 +118,5 @@ guard does not support. Block the metadata addresses yourself and set
     `INPUT` chain of the machine's firewall.
 - The guard covers IPv4. Docker networks have no IPv6 unless you turn it on in
   the Docker daemon; if you do, block the IPv6 metadata addresses yourself.
-- Pull requests from forks are ignored unless `PREVIEWD_ALLOW_FORKS=true`. Even
-  then, only the commit that was current when a person added the label runs.
+- Pull requests from forks are not deployed unless `PREVIEWD_ALLOW_FORKS=true`,
+  and even then only the [commits a maintainer approved](repository.md#pull-requests-from-forks).

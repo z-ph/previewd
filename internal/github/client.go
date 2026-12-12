@@ -131,6 +131,19 @@ func toSpec(repo spec.Repo, pr *gh.PullRequest) spec.PullRequest {
 	return out
 }
 
+// CanWrite reports whether user may push to repo.
+func (c *Client) CanWrite(ctx context.Context, repo spec.Repo, user string) (bool, error) {
+	level, resp, err := c.gh.Repositories.GetPermissionLevel(ctx, repo.Owner, repo.Name, user)
+	if err != nil {
+		if err = notFound(resp, err); errors.Is(err, ErrNotFound) {
+			return false, nil // neither a collaborator nor a member
+		}
+		return false, fmt.Errorf("github: permission of %s in %v: %w", user, repo, err)
+	}
+	// GitHub reports the maintain role as write, and triage as read.
+	return level.GetPermission() == "admin" || level.GetPermission() == "write", nil
+}
+
 // RemoveLabel removes label from the pull request. A missing label is not
 // an error.
 func (c *Client) RemoveLabel(ctx context.Context, ref spec.PRRef, label string) error {
@@ -241,6 +254,9 @@ func (c *Client) Download(ctx context.Context, repo spec.Repo, sha, dest string)
 		return fmt.Errorf("github: download %v@%s: %w", repo, sha[:7], err)
 	}
 	defer dl.Body.Close()
+	if dl.StatusCode == http.StatusNotFound { // the API redirects for any id
+		return fmt.Errorf("github: download %v@%s: %w", repo, sha[:7], ErrNotFound)
+	}
 	if dl.StatusCode != http.StatusOK {
 		return fmt.Errorf("github: download %v@%s: %s", repo, sha[:7], dl.Status)
 	}

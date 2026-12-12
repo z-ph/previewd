@@ -36,8 +36,8 @@ Environment:
                             (https://api.github.com)
   PREVIEWD_WEBHOOK_SECRET   secret of the GitHub webhook (required by serve)
   PREVIEWD_LABEL            label that opts in (preview)
-  PREVIEWD_ALLOW_FORKS      deploy fork commits a maintainer approved by
-                            adding the label (false)
+  PREVIEWD_ALLOW_FORKS      deploy fork commits that somebody with write access
+                            approved with the comment "/preview <commit>" (false)
   PREVIEWD_DATA_DIR         state directory (/var/lib/previewd)
   PREVIEWD_CADDY_ADMIN      Caddy Admin API (unix:///run/caddy/admin.sock)
   PREVIEWD_NETWORK          Docker network shared with Caddy (previewd)

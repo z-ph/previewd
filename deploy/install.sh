@@ -86,7 +86,7 @@ Add a webhook to each repository (Settings > Webhooks > Add webhook):
   Payload URL   $webhook
   Content type  application/json
   Secret        PREVIEWD_WEBHOOK_SECRET in $PWD/.env
-  Events        Pull requests
+  Events        Pull requests, Issue comments
 
 Then add .preview/compose.yml to the repository and label a pull request
 "$(setting PREVIEWD_LABEL | grep . || echo preview)". See docs/repository.md.

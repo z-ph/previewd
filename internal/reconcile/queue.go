@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/z-ph/previewd/internal/spec"
@@ -9,16 +10,41 @@ import (
 
 // request is what a webhook adds to a pass over one pull request.
 type request struct {
-	approve string // fork head commit a maintainer approved
-	retry   bool   // deploy again even if this commit already failed
+	revoke    bool       // forget the approval given before; approvals are newer
+	approvals []approval // oldest first, at most one of each account
+	retry     bool       // deploy again even if this commit already failed
 }
 
+// approval is a comment that asks to run a fork's commit. Anybody can write
+// one, so sync checks by's access before it counts.
+type approval struct {
+	by  string
+	sha string
+}
+
+// merge combines a with the newer b.
 func (a request) merge(b request) request {
-	if b.approve != "" {
-		a.approve = b.approve
+	if b.revoke {
+		a.approvals = nil
 	}
-	a.retry = a.retry || b.retry
-	return a
+	return request{
+		revoke:    a.revoke || b.revoke,
+		approvals: mergeApprovals(a.approvals, b.approvals),
+		retry:     a.retry || b.retry,
+	}
+}
+
+// mergeApprovals appends newer to older, where an account's newer approval
+// replaces its older one. Accounts do not replace each other's: a comment
+// without effect must not cancel a maintainer's.
+func mergeApprovals(older, newer []approval) []approval {
+	var out []approval
+	for _, a := range older {
+		if !slices.ContainsFunc(newer, func(b approval) bool { return b.by == a.by }) {
+			out = append(out, a)
+		}
+	}
+	return append(out, newer...)
 }
 
 // queue runs at most one worker per pull request. Requests that arrive while

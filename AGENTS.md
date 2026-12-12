@@ -85,8 +85,10 @@ or previewd's secrets:
 - `github` verifies webhook signatures before parsing, and extracts source
   archives through `os.Root` with entry and size limits. Only directories,
   regular files and symlinks that stay inside the checkout are accepted.
-- Code from a fork runs only with `AllowForks`, and only the commit a person
-  approved by adding the label. Labels added by bots approve nothing.
+- Code from a fork runs only with `AllowForks`, and only a commit that somebody
+  with write access named in an approving comment. The comment must be the
+  command alone (previewd's own comments quote it) with the complete commit id
+  (short ones can be forged). The label approves nothing.
 - `server.Internal` lists private repositories and answers Caddy's certificate
   question. Never route it from the internet or put it on the preview network.
 - `deploy/`: previewd never joins the previews network, only `/webhook` is

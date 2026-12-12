@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -31,24 +32,44 @@ func TestQueueCoalesces(t *testing.T) {
 		started <- struct{}{}
 		<-release
 	})
-	q.add(ref, request{approve: "a"}) // kept until open
+	q.add(ref, request{approvals: []approval{{"x", "a"}}}) // kept until open
 	q.open(ctx)
 	<-started
-	q.add(ref, request{approve: "b"})
+	q.add(ref, request{approvals: []approval{{"x", "b"}}})
+	q.add(ref, request{approvals: []approval{{"y", "c"}}})
+	q.add(ref, request{approvals: []approval{{"x", "d"}}}) // replaces b
 	q.add(ref, request{retry: true})
 	q.add(ref, request{})
 	release <- struct{}{}
 	<-started
 	release <- struct{}{}
 	waitFor(t, func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.jobs) == 0 })
-	want := []request{{approve: "a"}, {approve: "b", retry: true}}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+	want := []request{{approvals: []approval{{"x", "a"}}}, {approvals: []approval{{"y", "c"}, {"x", "d"}}, retry: true}}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("passes %+v, want %+v", got, want)
 	}
 	q.close()
 	q.add(ref, request{})
 	if len(started) != 0 {
 		t.Fatal("worked after close")
+	}
+}
+
+// Withdrawing cancels approvals given before it, not those given after it.
+func TestMergeRevoke(t *testing.T) {
+	a, b := approval{"x", "a"}, approval{"y", "b"}
+	given, again, revoke := request{approvals: []approval{a}}, request{approvals: []approval{b}}, request{revoke: true}
+	for name, tt := range map[string]struct {
+		got, want request
+	}{
+		"approved, revoked":           {given.merge(revoke), revoke},
+		"revoked, approved":           {revoke.merge(again), request{revoke: true, approvals: []approval{b}}},
+		"approved, revoked, approved": {given.merge(revoke).merge(again), request{revoke: true, approvals: []approval{b}}},
+		"kept from before, revoked":   {given.merge(revoke.merge(again)), request{revoke: true, approvals: []approval{b}}},
+	} {
+		if !reflect.DeepEqual(tt.got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", name, tt.got, tt.want)
+		}
 	}
 }
 
@@ -71,34 +92,45 @@ func TestHandleEvent(t *testing.T) {
 		queued bool
 		want   request
 	}{
-		"push":                  {event(plain, "synchronize", "", true), true, request{}},
-		"labeled":               {event(plain, "labeled", "Preview", true), true, request{retry: true}},
-		"other label":           {event(plain, "labeled", "bug", true), true, request{}},
-		"label removed":         {event(unlabeled, "unlabeled", "preview", true), true, request{}},
-		"not a preview":         {event(unlabeled, "synchronize", "", true), false, request{}},
-		"not served":            {event(elsewhere, "labeled", "preview", true), false, request{}},
-		"different case":        {event(upper, "synchronize", "", true), true, request{}},
-		"fork approved":         {event(forked(sha2), "labeled", "preview", true), true, request{approve: sha2, retry: true}},
-		"fork labeled by a bot": {event(forked(sha2), "labeled", "preview", false), true, request{retry: true}},
-		"fork push":             {event(forked(sha2), "synchronize", "", true), true, request{}},
-		"fork, other label":     {event(forked(sha2), "labeled", "bug", true), true, request{}},
+		"push":                {event(plain, "synchronize", "", true), true, request{}},
+		"labeled":             {event(plain, "labeled", "Preview", true), true, request{retry: true}},
+		"other label":         {event(plain, "labeled", "bug", true), true, request{}},
+		"label removed":       {event(unlabeled, "unlabeled", "preview", true), true, request{revoke: true}},
+		"other label removed": {event(plain, "unlabeled", "bug", true), true, request{}},
+		"closed":              {event(plain, "closed", "", true), true, request{revoke: true}},
+		"not a preview":       {event(unlabeled, "synchronize", "", true), false, request{}},
+		"not served":          {event(elsewhere, "labeled", "preview", true), false, request{}},
+		"different case":      {event(upper, "synchronize", "", true), true, request{}},
+		"fork labeled":        {event(forked(sha2), "labeled", "preview", true), true, request{retry: true}},
+		"approved":            {approve(plain.Labels, true), true, request{approvals: []approval{{"maintainer", sha2}}}},
+		"approved by a bot":   {approve(plain.Labels, false), false, request{}},
+		"approved, no label":  {approve(nil, true), false, request{}},
+		"fork push":           {event(forked(sha2), "synchronize", "", true), true, request{}},
+		"fork, other label":   {event(forked(sha2), "labeled", "bug", true), true, request{}},
 	} {
 		w := newWorld(t, func(o *Options) { o.AllowForks = true })
 		w.r.HandleEvent(tt.ev)
 		j := w.r.queue.jobs[ref]
 		if (j != nil) != tt.queued || len(w.r.queue.jobs) > 1 {
 			t.Errorf("%s: queued = %v, want %v", name, j != nil, tt.queued)
-		} else if j != nil && j.req != tt.want {
+		} else if j != nil && !reflect.DeepEqual(j.req, tt.want) {
 			t.Errorf("%s: request %+v, want %+v", name, j.req, tt.want)
 		}
 	}
 }
 
-func TestLabelApprovesNothingWhileForksAreDisabled(t *testing.T) {
+// approve is what github.ParseWebhook makes of an approval: the head of the
+// pull request is not known.
+func approve(labels []string, user bool) spec.Event {
+	return spec.Event{Action: "approve", Approve: sha2, Sender: "maintainer", SenderIsUser: user,
+		PR: spec.PullRequest{Ref: ref, Open: true, Labels: labels}}
+}
+
+func TestNothingIsApprovedWhileForksAreDisabled(t *testing.T) {
 	w := newWorld(t, nil)
-	w.r.HandleEvent(event(forked(sha1), "labeled", "preview", true))
-	if req := w.r.queue.jobs[ref].req; req.approve != "" {
-		t.Fatalf("request %+v", req)
+	w.r.HandleEvent(approve([]string{"preview"}, true))
+	if len(w.r.queue.jobs) != 0 {
+		t.Fatalf("queued %+v", w.r.queue.jobs)
 	}
 }
 
