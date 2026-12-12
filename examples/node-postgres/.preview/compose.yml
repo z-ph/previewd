@@ -1,0 +1,40 @@
+# What previewd runs for a pull request. Try it locally:
+#   docker compose -f .preview/compose.yml up --build
+services:
+  web:
+    build: ..
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: preview
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/"]
+      interval: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: preview
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres]
+      interval: 5s
+      start_period: 30s
+      start_interval: 1s
+
+volumes:
+  db:
+
+x-preview:
+  expose:
+    service: web
+    port: 3000
+  init:
+    service: web
+    command: npm run seed

@@ -1,0 +1,21 @@
+# frp client for a previewd machine without a public address, see
+# docs/tunnel.md. Copy it outside the repository: it will hold your token.
+serverAddr = "203.0.113.10"
+serverPort = 7000
+auth.method = "token"
+auth.token = "{{ .Envs.FRP_TOKEN }}"
+loginFailExit = false
+
+[[proxies]]
+name = "previewd-http"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 80 # HTTP_PORT
+remotePort = 80
+
+[[proxies]]
+name = "previewd-https"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 443 # HTTPS_PORT
+remotePort = 443

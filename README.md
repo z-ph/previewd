@@ -10,8 +10,38 @@ clash), and posts the address as a
 comment on the pull request. Pushing new commits updates the preview; removing the
 label, closing or merging the pull request deletes it.
 
-> Status: under construction (MVP). The service runs, but there is no installer or
-> setup guide yet. `previewd help` lists the commands and settings.
+> Status: MVP. It works end to end; expect changes before 1.0.
+
+## Quick start
+
+On a Linux machine with Docker, with `*.preview.example.com` pointing to it:
+
+```sh
+git clone https://github.com/z-ph/previewd
+cd previewd
+./deploy/install.sh
+```
+
+Then add the webhook the installer prints, and a `.preview/compose.yml` to your
+repository:
+
+```yaml
+services:
+  web:
+    build: ..
+x-preview:
+  expose:
+    service: web
+    port: 3000
+```
+
+Label a pull request `preview`, and the address appears in a comment.
+
+- [Install](docs/install.md), including updates, troubleshooting and security
+- [Connect a repository](docs/repository.md): the webhook and `.preview/compose.yml`
+- [Configuration](docs/configuration.md)
+- [Behind a tunnel](docs/tunnel.md), for machines without a public address
+- [Example](examples/node-postgres): Node.js and PostgreSQL
 
 ## How it works
 
@@ -40,7 +70,8 @@ internal/backend     Backend extension point (compose, fake)
 internal/proxy       Proxy extension point (caddy, fake)
 internal/reconcile   desired vs actual state, one lock per pull request
 internal/server      HTTP: /webhook, /healthz, /api/previews, /internal/caddy-ask
-deploy/  docs/  examples/
+deploy/              Compose file, installer, Caddy configuration, metadata guard
+docs/  examples/
 ```
 
 See [AGENTS.md](AGENTS.md) for development rules.
