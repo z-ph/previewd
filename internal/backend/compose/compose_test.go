@@ -453,6 +453,37 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+func TestStatusOneShot(t *testing.T) {
+	const model = `{"services": {"migrate": {}, "seed": {}, "web": {"depends_on": {
+		"migrate": {"condition": "service_completed_successfully"}, "seed": {"condition": "service_started"}}}}}`
+	const out = `[{"Service":"web","State":"running"},{"Service":"migrate","State":"exited","ExitCode":%d},{"Service":"seed","State":"exited"}]`
+	for _, tt := range []struct {
+		model string
+		exit  int
+		want  bool
+	}{{model, 0, true}, {model, 1, false}, {"", 0, false}, {"{", 0, false}} {
+		b, _ := newBackend(t, &fakeRunner{answers: map[string]func(Command) error{"ps": func(c Command) error {
+			_, err := fmt.Fprintf(c.Stdout, out, tt.exit)
+			return err
+		}}})
+		if tt.model != "" {
+			if err := os.MkdirAll(b.stateDir(ref), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(b.stateDir(ref), modelFile), []byte(tt.model), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st, err := b.Status(context.Background(), ref)
+		if err != nil || len(st.Services) != 3 {
+			t.Fatalf("%+v, %v", st, err)
+		}
+		if st.Services[1].Done != tt.want || st.Services[0].Done || st.Services[2].Done {
+			t.Errorf("model %q, exit %d: %+v", tt.model, tt.exit, st)
+		}
+	}
+}
+
 func TestFilterEnv(t *testing.T) {
 	in := []string{"PATH=/bin", "GITHUB_TOKEN=secret", "DOCKER_HOST=tcp://x", "HOME=/root", "PREVIEWD_WEBHOOK_SECRET=s", "EMPTY"}
 	got := FilterEnv(in)

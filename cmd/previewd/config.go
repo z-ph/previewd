@@ -80,7 +80,7 @@ func parseConfig(environ []string) (config, error) {
 		caddyAdmin:     get("CADDY_ADMIN", "unix:///run/caddy/admin.sock"),
 		network:        get("NETWORK", "previewd"),
 		listen:         get("LISTEN", ":8080"),
-		internalListen: get("INTERNAL_LISTEN", ":8081"),
+		internalListen: get("INTERNAL_LISTEN", "127.0.0.1:8081"),
 		maxPreviews:    positive("MAX_PREVIEWS", "20"),
 		maxDeploys:     positive("MAX_DEPLOYS", "2"),
 		limits:         compose.Limits{Memory: get("SERVICE_MEMORY", compose.DefaultLimits.Memory)},

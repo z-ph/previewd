@@ -70,36 +70,34 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	failed := make(chan error, 2)
-	for _, l := range []struct {
-		addr    string
-		handler http.Handler
-	}{
-		{c.listen, server.Public([]byte(c.webhookSecret), rec.HandleEvent, log)},
-		{c.internalListen, server.Internal(st, log)},
-	} {
-		shutdown, err := listen(l.addr, l.handler, failed)
-		if err != nil {
-			return err
-		}
-		defer shutdown()
+	closeInternal, err := listen(c.internalListen, server.Internal(st, log), failed)
+	if err != nil {
+		return err
+	}
+	defer closeInternal()
+	closePublic, err := listen(c.listen, server.Public([]byte(c.webhookSecret), rec.HandleEvent, log), failed)
+	if err != nil {
+		return err
 	}
 	log.Info("previewd started", "version", version, "listen", c.listen, "internal", c.internalListen,
 		"domain", c.domain, "repos", fmt.Sprint(c.repos))
 
+	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rec.Run(ctx)
+		rec.Run(work)
 	}()
 	select {
 	case err = <-failed:
-		cancel()
 	case <-ctx.Done():
 		log.Info("shutting down")
 	}
+	// Refuse webhooks before the work stops: GitHub must not be told that an
+	// event was accepted when nobody will look at it.
+	closePublic()
+	stopWork()
 	<-done
 	return err
 }

@@ -43,7 +43,9 @@ Environment:
   PREVIEWD_NETWORK          Docker network shared with Caddy (previewd)
   PREVIEWD_LISTEN           public address: /webhook (:8080)
   PREVIEWD_INTERNAL_LISTEN  private address: /internal/caddy-ask and
-                            /api/previews (:8081)
+                            /api/previews (127.0.0.1:8081). If Caddy runs in
+                            another container, listen on a network that only
+                            the two share
   PREVIEWD_MAX_PREVIEWS     previews that may exist at once (20)
   PREVIEWD_MAX_DEPLOYS      deployments that may run at once (2)
   PREVIEWD_SERVICE_MEMORY   memory limit of each service (1g)

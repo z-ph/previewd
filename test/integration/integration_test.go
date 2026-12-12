@@ -225,7 +225,7 @@ func TestPreviewLifecycle(t *testing.T) {
 	}
 	eventually(t, e, host, "/", func(s int, b string) bool { return s == 200 && b == "version-one" })
 	eventually(t, e, host, "/data/seed.txt", func(s int, b string) bool { return s == 200 && b == "seeded" })
-	if st, err := b.Status(ctx, ref); err != nil || !st.Running() || len(st.Services) != 2 {
+	if st, err := b.Status(ctx, ref); err != nil || !st.Running() || len(st.Services) != 3 {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	t.Logf("created %s -> %s", host, upstream)
@@ -439,8 +439,16 @@ func TestImpersonation(t *testing.T) {
 	if got := nslookup(t, e.caddyHost, alias); len(got) != 1 || got[0] != victimIP {
 		t.Errorf("%s resolves to %q on the shared network, want only the victim %s", alias, got, victimIP)
 	}
-	if got := nslookup(t, e.caddyHost, oldStyle); len(got) != 0 {
-		t.Errorf("%s resolves to %q on the shared network; service names must not be visible there", oldStyle, got)
+	// Compare with the containers on the network instead of expecting no
+	// answer: some resolvers answer every unknown name with a fake address.
+	addrs, err := docker(t, "network", "inspect", "-f", "{{range .Containers}}{{.IPv4Address}} {{.IPv6Address}} {{end}}", e.network)
+	if err != nil || !strings.Contains(addrs, victimIP+"/") {
+		t.Fatalf("addresses on the shared network: %q %v", addrs, err)
+	}
+	for _, ip := range nslookup(t, e.caddyHost, oldStyle) {
+		if strings.Contains(" "+addrs, " "+ip+"/") {
+			t.Errorf("%s resolves to %s on the shared network; service names must not be visible there", oldStyle, ip)
+		}
 	}
 
 	host := victim.Host(domain)

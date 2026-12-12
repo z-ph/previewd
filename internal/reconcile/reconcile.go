@@ -84,8 +84,9 @@ type Reconciler struct {
 	slots chan struct{} // held while deploying
 	admit sync.Mutex    // serialises counting previews and claiming a place
 
-	saidMu sync.Mutex
-	said   map[spec.PRRef]string // last comment written, to skip no-op edits
+	memoryMu sync.Mutex
+	said     map[spec.PRRef]string // last comment written, to skip no-op edits
+	revived  map[spec.PRRef]string // commit redeployed because its containers stopped
 }
 
 // New validates o and returns a Reconciler. Call Run to start it.
@@ -119,10 +120,11 @@ func New(o Options) (*Reconciler, error) {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
 	r := &Reconciler{
-		o:     o,
-		log:   o.Logger,
-		slots: make(chan struct{}, o.MaxDeploys),
-		said:  map[spec.PRRef]string{},
+		o:       o,
+		log:     o.Logger,
+		slots:   make(chan struct{}, o.MaxDeploys),
+		said:    map[spec.PRRef]string{},
+		revived: map[spec.PRRef]string{},
 	}
 	r.queue = newQueue(func(ctx context.Context, ref spec.PRRef, req request) {
 		if err := r.sync(ctx, ref, req); err != nil {
@@ -165,7 +167,9 @@ func (r *Reconciler) HandleEvent(ev spec.Event) {
 	var req request
 	if ev.Action == "labeled" && ours {
 		req.retry = true
-		if ev.PR.FromFork() && ev.SenderIsUser {
+		// While forks are disabled a label approves nothing, so enabling
+		// them later does not deploy commits nobody meant to approve.
+		if r.o.AllowForks && ev.PR.FromFork() && ev.SenderIsUser {
 			req.approve = ev.PR.HeadSHA
 		}
 	}

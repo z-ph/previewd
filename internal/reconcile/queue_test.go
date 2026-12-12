@@ -83,7 +83,7 @@ func TestHandleEvent(t *testing.T) {
 		"fork push":             {event(forked(sha2), "synchronize", "", true), true, request{}},
 		"fork, other label":     {event(forked(sha2), "labeled", "bug", true), true, request{}},
 	} {
-		w := newWorld(t, nil)
+		w := newWorld(t, func(o *Options) { o.AllowForks = true })
 		w.r.HandleEvent(tt.ev)
 		j := w.r.queue.jobs[ref]
 		if (j != nil) != tt.queued || len(w.r.queue.jobs) > 1 {
@@ -91,6 +91,14 @@ func TestHandleEvent(t *testing.T) {
 		} else if j != nil && j.req != tt.want {
 			t.Errorf("%s: request %+v, want %+v", name, j.req, tt.want)
 		}
+	}
+}
+
+func TestLabelApprovesNothingWhileForksAreDisabled(t *testing.T) {
+	w := newWorld(t, nil)
+	w.r.HandleEvent(event(forked(sha1), "labeled", "preview", true))
+	if req := w.r.queue.jobs[ref].req; req.approve != "" {
+		t.Fatalf("request %+v", req)
 	}
 }
 

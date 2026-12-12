@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/z-ph/previewd/internal/backend"
 	backendfake "github.com/z-ph/previewd/internal/backend/fake"
 	"github.com/z-ph/previewd/internal/github"
 	proxyfake "github.com/z-ph/previewd/internal/proxy/fake"
@@ -383,7 +384,10 @@ func TestRoutingFailure(t *testing.T) {
 		t.Fatal("no error")
 	}
 	w.wantStatus(spec.StatusFailed)
-	w.wantComment("routing failed", "tries again by itself")
+	w.wantComment("routing failed: see previewd's log", "tries again by itself")
+	if strings.Contains(w.gh.last(), "refused") {
+		t.Error("comment shows details about the host")
+	}
 	w.proxy.AddErr = nil
 	w.mustSync(request{})
 	w.wantStatus(spec.StatusReady)
@@ -412,14 +416,74 @@ func TestNotRunning(t *testing.T) {
 		t.Fatalf("redeployed while docker was unreachable: %+v", p)
 	}
 	w.backend.StatusErr = nil
-	if err := w.backend.Down(ctx, ref); err != nil { // containers disappeared
-		t.Fatal(err)
+	stop := func() {
+		if err := w.backend.Down(ctx, ref); err != nil {
+			t.Fatal(err)
+		}
 	}
+	stop()
 	w.mustSync(request{})
 	if w.ups() != 1 {
 		t.Error("not redeployed")
 	}
 	w.wantStatus(spec.StatusReady)
+
+	// It stops again: report it instead of rebuilding on every pass.
+	stop()
+	if err := w.sync(request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.wantStatus(spec.StatusFailed)
+	w.wantComment("stopped running: no running containers", "Push a fix")
+	w.mustSync(request{})
+	if w.ups() != 0 {
+		t.Error("rebuilt a commit that keeps stopping")
+	}
+	w.mustSync(request{retry: true})
+	w.wantStatus(spec.StatusReady)
+	w.restart() // a new process may revive it again
+	stop()
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+}
+
+func TestStoppedNamesServices(t *testing.T) {
+	st := backend.Status{Services: []backend.ServiceState{{Service: "web", State: "exited"}, {Service: "db", State: "running"},
+		{Service: "migrate", State: "exited", Done: true}, {Service: "job", State: "restarting"}}}
+	if got, want := stopped(st), `service "web" is exited, service "job" is restarting`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// previewd is stopped after the init hook ran but before the preview is
+// ready: the next start must not seed the same volumes again.
+func TestSeedingIsRememberedOnShutdown(t *testing.T) {
+	w := newWorld(t, nil)
+	w.gh.compose = composeWithInit
+	w.gh.set(labeled(ref, sha1))
+	stop, cancel := context.WithCancel(ctx)
+	w.opts.Backend = stopAfterUp{w.backend, cancel}
+	w.restart()
+	if err := w.r.sync(stop, ref, request{}); err == nil {
+		t.Fatal("no error")
+	}
+	w.opts.Backend = w.backend
+	w.restart()
+	w.mustSync(request{})
+	w.wantStatus(spec.StatusReady)
+	if b, _ := w.backend.Get(ref); b.Ups != 2 || b.Inits != 1 {
+		t.Errorf("ups %d, inits %d", b.Ups, b.Inits)
+	}
+}
+
+type stopAfterUp struct {
+	*backendfake.Backend
+	stop context.CancelFunc
+}
+
+func (b stopAfterUp) Up(ctx context.Context, req backend.UpRequest) (string, error) {
+	defer b.stop()
+	return b.Backend.Up(ctx, req)
 }
 
 func TestInterruptedDeployResumes(t *testing.T) {

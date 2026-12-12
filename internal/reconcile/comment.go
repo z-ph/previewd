@@ -73,9 +73,9 @@ func (r *Reconciler) redact(s string) string {
 // its id. A failure is logged, not returned: the preview itself is fine, and
 // the next pass tries again.
 func (r *Reconciler) comment(ctx context.Context, p *spec.Preview, body string) {
-	r.saidMu.Lock()
+	r.memoryMu.Lock()
 	same := r.said[p.Ref] == body
-	r.saidMu.Unlock()
+	r.memoryMu.Unlock()
 	if same {
 		return
 	}
@@ -84,9 +84,9 @@ func (r *Reconciler) comment(ctx context.Context, p *spec.Preview, body string) 
 		r.log.Warn("comment", "pr", p.Ref.String(), "err", err)
 		return
 	}
-	r.saidMu.Lock()
+	r.memoryMu.Lock()
 	r.said[p.Ref] = body
-	r.saidMu.Unlock()
+	r.memoryMu.Unlock()
 	if id == p.CommentID {
 		return
 	}
@@ -100,7 +100,8 @@ func (r *Reconciler) comment(ctx context.Context, p *spec.Preview, body string) 
 }
 
 func (r *Reconciler) forget(ref spec.PRRef) {
-	r.saidMu.Lock()
-	defer r.saidMu.Unlock()
+	r.memoryMu.Lock()
+	defer r.memoryMu.Unlock()
 	delete(r.said, ref)
+	delete(r.revived, ref)
 }

@@ -14,13 +14,22 @@ import (
 
 // stepError is a failed step of a deployment or teardown.
 type stepError struct {
-	what  string
-	err   error
-	retry bool // the cause is outside the commit: try it again by itself
+	what     string
+	err      error
+	retry    bool // the cause is outside the commit: try it again by itself
+	internal bool // about the host, not the commit: details only go to the log
 }
 
 func (e *stepError) Error() string { return e.what + ": " + e.err.Error() }
 func (e *stepError) Unwrap() error { return e.err }
+
+// public is what the pull request may show.
+func (e *stepError) public() string {
+	if e.internal {
+		return e.what + ": see previewd's log"
+	}
+	return e.Error()
+}
 
 // deploy brings up the commit p was claimed for and reports the outcome.
 func (r *Reconciler) deploy(ctx context.Context, p spec.Preview, pr spec.PullRequest) error {
@@ -71,10 +80,17 @@ func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 	if err != nil {
 		return &stepError{what: "deploy failed", err: err}
 	}
+	// Remember the seeding even when previewd is being stopped right now,
+	// or the next start would seed the same volumes again.
 	p.Upstream = upstream
 	p.Initialized = p.Initialized || runInit
+	stored, err := r.o.Store.Put(context.WithoutCancel(ctx), *p)
+	if err != nil {
+		return &stepError{what: "saving the preview failed", err: err, retry: true, internal: true}
+	}
+	*p = stored
 	if err := r.o.Proxy.AddRoute(ctx, p.Host, upstream); err != nil {
-		return &stepError{what: "routing failed", err: err, retry: true}
+		return &stepError{what: "routing failed", err: err, retry: true, internal: true}
 	}
 	return nil
 }
@@ -92,7 +108,7 @@ func (r *Reconciler) download(ctx context.Context, p spec.Preview, dir string) e
 
 // fail records a failed step on the preview and in the comment.
 func (r *Reconciler) fail(ctx context.Context, p spec.Preview, step *stepError) error {
-	p.Status, p.Error, p.Retry = spec.StatusFailed, r.redact(step.Error()), step.retry
+	p.Status, p.Error, p.Retry = spec.StatusFailed, r.redact(step.public()), step.retry
 	p, err := r.o.Store.Put(ctx, p)
 	if err != nil {
 		return errors.Join(step, err)

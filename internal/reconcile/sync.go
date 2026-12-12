@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/z-ph/previewd/internal/backend"
 	"github.com/z-ph/previewd/internal/spec"
 	"github.com/z-ph/previewd/internal/store"
 )
@@ -93,8 +95,13 @@ func (r *Reconciler) settled(ctx context.Context, p *spec.Preview, pr spec.PullR
 			return false, err // cannot tell; do not redeploy on a docker hiccup
 		}
 		if !st.Running() {
-			r.log.Info("preview is not running, redeploying", "pr", p.Ref.String())
-			return false, nil
+			// A host restart is repaired by deploying again. A commit that
+			// keeps stopping is broken; do not rebuild it on every pass.
+			if r.revive(*p) {
+				r.log.Info("preview is not running, redeploying", "pr", p.Ref.String())
+				return false, nil
+			}
+			return true, r.fail(ctx, *p, &stepError{what: "the preview stopped running", err: errors.New(stopped(st))})
 		}
 		if err := r.restoreRoute(ctx, *p); err != nil {
 			return false, err
@@ -113,6 +120,32 @@ func (r *Reconciler) settled(ctx context.Context, p *spec.Preview, pr spec.PullR
 		return true, nil
 	}
 	return false, nil
+}
+
+// revive reports whether p's commit may be deployed again because it
+// stopped: once, until previewd restarts.
+func (r *Reconciler) revive(p spec.Preview) bool {
+	r.memoryMu.Lock()
+	defer r.memoryMu.Unlock()
+	if r.revived[p.Ref] == p.HeadSHA {
+		return false
+	}
+	r.revived[p.Ref] = p.HeadSHA
+	return true
+}
+
+// stopped names the services that should be running but are not.
+func stopped(st backend.Status) string {
+	var out []string
+	for _, s := range st.Services {
+		if s.State != "running" && !s.Done {
+			out = append(out, fmt.Sprintf("service %q is %s", s.Service, s.State))
+		}
+	}
+	if len(out) == 0 {
+		return "no running containers"
+	}
+	return strings.Join(out, ", ")
 }
 
 // restoreRoute re-adds the route, which a restarted proxy has forgotten.
@@ -158,7 +191,7 @@ func (r *Reconciler) claim(ctx context.Context, p spec.Preview, sha string) (_ s
 func (r *Reconciler) block(ctx context.Context, p spec.Preview, reason string) error {
 	if occupies(p) {
 		if err := r.release(ctx, p); err != nil {
-			return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true})
+			return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 		}
 		p.HeadSHA, p.Host, p.URL, p.Upstream, p.Initialized = "", "", "", "", false
 	}
@@ -181,7 +214,7 @@ func (r *Reconciler) teardown(ctx context.Context, p spec.Preview) error {
 		return err
 	}
 	if err := r.release(ctx, p); err != nil {
-		return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true})
+		return r.fail(ctx, p, &stepError{what: "delete failed", err: err, retry: true, internal: true})
 	}
 	if p.CommentID != 0 {
 		r.comment(ctx, &p, deletedBody)

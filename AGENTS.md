@@ -88,5 +88,6 @@ or previewd's secrets:
 - `server.Internal` lists private repositories and answers Caddy's certificate
   question. Never route it from the internet or put it on the preview network.
 - Build output shown on pull requests goes through `codeBlock` and `redact`.
+  Errors about the host (`stepError.internal`) stay in the log.
 - Archive links are pre-signed: never put one in an error or a log, and never
   send the API token to the download host.
