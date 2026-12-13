@@ -118,7 +118,7 @@ internal/backend     Backend extension point (compose, fake)
 internal/reconcile   desired vs actual state, one lock per pull request
 internal/server      HTTP: forwarding to previews, /api/previews, /caddy-ask, /healthz
 action.yml, action/  the GitHub Action: pull request events, approvals, the comment
-deploy/              Compose file with the optional Caddy, metadata guard
+deploy/              Compose file with the metadata guard, optional Caddy and frp client
 docs/  examples/
 ```
 

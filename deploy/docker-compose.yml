@@ -115,11 +115,11 @@ services:
       COMPOSE_PROFILES:
       FRP_SERVER_ADDR:
       FRP_SERVER_PORT: ${FRP_SERVER_PORT:-7000}
-      FRP_TOKEN:
+      FRP_TOKEN: ${FRP_TOKEN-} # a server may have none
       FRP_REMOTE_PORT:
       # frpc fills in the {{ }}.
       COMMON: |
-        serverAddr = "{{ .Envs.FRP_SERVER_ADDR }}"
+        serverAddr = {{ printf "%q" .Envs.FRP_SERVER_ADDR }}
         serverPort = {{ .Envs.FRP_SERVER_PORT }}
         auth.token = {{ printf "%q" .Envs.FRP_TOKEN }}
         loginFailExit = false
@@ -149,7 +149,11 @@ services:
     networks: [front]
     healthcheck:
       # Every proxy has to run, not only frpc.
-      test: [CMD-SHELL, '[ "$$(frpc status -c /etc/frpc.toml | grep -c running)" = "$$(grep -c remotePort /etc/frpc.toml)" ]']
+      test:
+        - CMD-SHELL
+        - >-
+          status="$$(frpc status -c /etc/frpc.toml)" &&
+          [ "$$(echo "$$status" | grep -Ec '^previewd[^ ]* +running ')" = "$$(grep -c remotePort /etc/frpc.toml)" ]
       interval: 10s
       start_period: 30s
       start_interval: 1s

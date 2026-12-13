@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of deploy/docker-compose.yml: builds the image, installs it as
 # docs/install.md says, checks what is reachable, and removes everything again.
-# Needs Docker and free ports 8080, 80 and 443 (or HTTP_LISTEN, HTTP_PORT and
-# HTTPS_PORT). It does not run where previewd is installed.
+# Needs Docker and free ports 18443, 8080, 80 and 443 (instead of the last three:
+# HTTP_LISTEN, HTTP_PORT and HTTPS_PORT). It does not run where previewd is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -125,14 +125,18 @@ cat >frps.toml <<'EOF'
 bindPort = 7000
 auth.token = "a\"$b"
 EOF
-docker run --detach --name previewd-smoke-frps --network previewd-front --volume "$work/frps.toml:/frps.toml:ro" \
+docker run --detach --name previewd-smoke-frps --network previewd-front --publish 127.0.0.1:18443:443 --volume "$work/frps.toml:/frps.toml:ro" \
   ghcr.io/fatedier/frps:v0.72.1 -c /frps.toml >/dev/null
 tunnel() { docker exec previewd-smoke-frps wget -T 5 -S -q -O /dev/null "http://127.0.0.1:$1$api" 2>&1 | awk '/HTTP\// {print $2; exit}'; }
 profiles() { sed -i.bak "s/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=$1/" .env; }
-printf '%s\n' FRP_SERVER_ADDR=previewd-smoke-frps "FRP_TOKEN='a\"\$b'" >>.env
+echo FRP_SERVER_ADDR=previewd-smoke-frps >>.env
 profiles caddy,frpc
+if up 2>/dev/null; then fail "a tunnel without its token looks fine"; fi
+grep -q "token in login doesn't match" <<<"$(docker compose logs frpc)" || fail "a refused token is not explained"
+echo "ok: a tunnel that does not connect is reported"
+echo "FRP_TOKEN='a\"\$b'" >>.env
 up
-expect "it leads to Caddy" "$(tunnel 80)" 308
+expect "it leads to Caddy" "$(tunnel 80) $(port=18443 https GET "$api")" "308 401"
 docker compose rm --stop --force caddy >/dev/null 2>&1
 profiles frpc
 if up 2>/dev/null; then fail "a tunnel without a port looks fine"; fi
