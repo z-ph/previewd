@@ -121,7 +121,10 @@ expect "Caddy follows a change of .env" "$(https GET "$api")" 401
 grep -q smoke@example.com <<<"$(docker compose exec -T caddy cat /etc/caddy/Caddyfile)" || fail "Caddy does not know the address"
 
 echo "== with a tunnel"
-printf 'bindPort = 7000\nauth.token = "a\\"$b"\n' >frps.toml
+cat >frps.toml <<'EOF'
+bindPort = 7000
+auth.token = "a\"$b"
+EOF
 docker run --detach --name previewd-smoke-frps --network previewd-front --volume "$work/frps.toml:/frps.toml:ro" \
   ghcr.io/fatedier/frps:v0.72.1 -c /frps.toml >/dev/null
 tunnel() { docker exec previewd-smoke-frps wget -T 5 -S -q -O /dev/null "http://127.0.0.1:$1$api" 2>&1 | awk '/HTTP\// {print $2; exit}'; }
