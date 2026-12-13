@@ -75,8 +75,8 @@ Ask before adding anything else.
 - Release: push a tag such as `v1.2.3` on `main`. `release.yml` publishes the image
   and moves the tag `v1`. Servers and repositories follow `v1`, so a change that
   breaks an existing `.env`, workflow or `.preview/compose.yml` needs `v2`.
-- `deploy/docker-compose.yml` is all that users download. It must not refer to
-  other files of the repository.
+- `deploy/docker-compose.yml` and `deploy/.env.example` are all that users download.
+  They must not need other files of the repository.
 
 ## Trust boundary
 

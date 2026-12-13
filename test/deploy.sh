@@ -14,7 +14,7 @@ demo="$PWD/test/integration/testdata/demo"
 work="$(mktemp -d)"
 export IMAGE=previewd:smoke-test
 docker build --quiet --tag "$IMAGE" . >/dev/null
-cp deploy/docker-compose.yml "$work/" # no other file is needed
+cp deploy/docker-compose.yml deploy/.env.example "$work/" # no other file is needed
 cd "$work"
 cleanup() {
   status=$?
@@ -41,15 +41,15 @@ services() { docker compose ps --format '{{.Service}}' | sort | xargs; }
 up() { docker compose up --detach --wait >up.log 2>&1 || { cat up.log >&2; return 1; }; }
 
 echo "== behind another reverse proxy"
-echo "PREVIEWD_DOMAIN=preview.localhost" >.env
+configure() { sed "s/^PREVIEWD_DOMAIN=.*/PREVIEWD_DOMAIN=preview.localhost/; s/^PREVIEWD_TOKEN=.*/PREVIEWD_TOKEN=$1/" .env.example >.env; }
+configure ""
 grep -q "PREVIEWD_TOKEN.*openssl" <<<"$(docker compose up --detach 2>&1 || true)" || fail "a missing token is not explained"
-printf 'PREVIEWD_DOMAIN=preview.localhost\nPREVIEWD_TOKEN=short\n' >.env
+configure short
 if up 2>/dev/null; then fail "the installation with a short token looks fine"; fi
 grep -q "at least 32 characters" <<<"$(docker compose logs previewd)" || fail "a short token is not explained"
 echo "ok: a server that does not start is reported"
-echo "PREVIEWD_DOMAIN=preview.localhost" >.env
 token="$(openssl rand -hex 32)"
-echo "PREVIEWD_TOKEN=$token" >>.env
+configure "$token"
 up
 expect "only previewd and the guard run" "$(services)" "guard previewd"
 
