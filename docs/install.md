@@ -22,11 +22,12 @@ the Compose file and the image.
 
 ```sh
 mkdir previewd && cd previewd
-curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
+curl -fsSLO "https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/{docker-compose.yml,.env.example}"
+cp .env.example .env && chmod 600 .env
 ```
 
-Put two lines into a file `.env` next to it. The token is yours to choose, at
-least 32 letters and digits, for example from `openssl rand -hex 32`:
+Fill in two lines of `.env`. The token is yours to choose, at least 32 letters
+and digits, for example from `openssl rand -hex 32`:
 
 ```ini
 PREVIEWD_DOMAIN=preview.example.com
@@ -38,8 +39,7 @@ docker compose up -d --wait
 ```
 
 `--wait` reports a server that does not start; `docker compose logs previewd` says
-why. `chmod 600 .env` keeps the token from other users of the machine. All other
-settings are optional, see [Configuration](configuration.md).
+why. All other settings are optional, see [Configuration](configuration.md).
 
 1. [Connect your reverse proxy](proxy.md): one rule that sends
    `*.preview.example.com` to `http://127.0.0.1:8080`. If you have no proxy, add

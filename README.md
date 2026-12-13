@@ -22,11 +22,12 @@ On a Linux machine with Docker:
 
 ```sh
 mkdir previewd && cd previewd
-curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
+curl -fsSLO "https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/{docker-compose.yml,.env.example}"
+cp .env.example .env && chmod 600 .env
 ```
 
-Put two lines into a file `.env` next to it. The token is yours to choose, at
-least 32 letters and digits, for example from `openssl rand -hex 32`:
+Fill in two lines of `.env`. The token is yours to choose, at least 32 letters
+and digits, for example from `openssl rand -hex 32`:
 
 ```ini
 PREVIEWD_DOMAIN=preview.example.com
