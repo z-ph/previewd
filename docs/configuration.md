@@ -1,17 +1,14 @@
 # Configuration
 
-All settings are in `deploy/.env`. Run `deploy/install.sh` after a change.
+All settings are in `.env`, next to `docker-compose.yml`. Run
+`docker compose up -d` after a change.
 
 ## Required
 
-The installer asks for the domain, and for the host with a default. It generates
-the token.
-
 | Variable | Meaning |
 | -------- | ------- |
-| `PREVIEWD_DOMAIN` | Previews live at `https://pr-<n>-<repo>-<hash>.<domain>`. `*.<domain>` must point to your reverse proxy. |
-| `PREVIEWD_TOKEN` | Repositories need it to deploy, and whoever has it can run containers on this machine and replace or delete every preview. At least 32 characters. To replace it, change it here, run the installer, and update the secret in each repository. |
-| `SERVER_HOST` | Host that repositories connect to. Default `previewd.<domain>`. |
+| `PREVIEWD_DOMAIN` | Previews live at `https://pr-<n>-<repo>-<hash>.<domain>`. `*.<domain>` must point to your reverse proxy. Repositories connect to `https://previewd.<domain>`. |
+| `PREVIEWD_TOKEN` | Repositories need it to deploy, and whoever has it can run containers on this machine and replace or delete every preview. At least 32 characters. To replace it, change it here, run `docker compose up -d`, and update the secret in each repository. |
 
 ## Optional
 
@@ -24,17 +21,18 @@ the token.
 | `PREVIEWD_SERVICE_CPUS` | `1` | CPU limit of each service. |
 | `BLOCK_CIDRS` | `169.254.0.0/16 100.100.100.200/32` | IPv4 ranges that no container on the machine may reach, except for DNS, separated by spaces. It does not cover services of the machine itself, see [Security](install.md#security). Empty turns the guard off. Do not list ranges that Docker uses for its own networks. |
 | `HTTP_LISTEN` | `127.0.0.1:8080` | Where previewd listens for [your reverse proxy](proxy.md). Plain HTTP: do not open it to the internet. |
-| `GOPROXY` | `https://proxy.golang.org,direct` | Go module proxy for building the image. |
+| `IMAGE` | `ghcr.io/z-ph/previewd:v1` | Where to get the image: a version such as `ghcr.io/z-ph/previewd:v1.0.1`, or a mirror. |
 
-With `install.sh --with-caddy`:
+For machines without a reverse proxy:
 
 | Variable | Default | Meaning |
 | -------- | ------- | ------- |
-| `COMPOSE_PROFILES` | | `caddy` runs the Caddy that comes with previewd. The installer sets it. |
-| `ACME_EMAIL` | | Address for the certificate authorities, Let's Encrypt and ZeroSSL. Required. |
+| `COMPOSE_PROFILES` | | `caddy` also runs a Caddy that owns ports 80 and 443 and gets the certificates. |
+| `ACME_EMAIL` | | Your email address for the certificate authorities, Let's Encrypt and ZeroSSL. Recommended. |
+| `SERVER_HOST` | `previewd.<domain>` | Host that repositories connect to, if you want another one. |
 | `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | Ports on the machine. Certificate authorities and browsers expect the defaults, so change them only [behind a tunnel](tunnel.md). |
 
-`deploy/docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_NETWORK` and
+`docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_NETWORK` and
 `PREVIEWD_LISTEN`. They matter only if you run
 the binary without that file; `previewd help` describes them.
 

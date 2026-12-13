@@ -12,7 +12,7 @@ internet stay with the reverse proxy you already run. It needs:
   host name, so a certificate for single names does not work. Certificate
   authorities issue wildcards only through a DNS challenge.
 
-Run `deploy/install.sh` again at any time to check the result.
+[Check the result](install.md#install) with one request.
 
 ## nginx
 
@@ -122,13 +122,13 @@ networks:
 
 ## The proxy runs on another machine
 
-Set `HTTP_LISTEN=<private address>:8080` in `deploy/.env` and run the installer.
+Set `HTTP_LISTEN=<private address>:8080` in `.env` and run `docker compose up -d`.
 The port speaks plain HTTP, so only the proxy should reach it. Docker publishes
 ports past `ufw` and `firewalld`: use an address that only your private network
 reaches. Without a private network, use a [tunnel](tunnel.md).
 
 ## No reverse proxy yet
 
-`deploy/install.sh --with-caddy` also installs a Caddy that owns ports 80 and
-443 and gets a certificate for each preview. To switch to your own proxy later,
-set `COMPOSE_PROFILES=` in `deploy/.env` and run the installer.
+`COMPOSE_PROFILES=caddy` in `.env` also runs a Caddy that owns ports 80 and 443
+and gets a certificate for each preview. To switch to your own proxy later,
+run `docker compose rm --stop --force caddy` and remove that line.

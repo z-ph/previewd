@@ -1,7 +1,7 @@
 # Connect a repository
 
 You need the address of a previewd server and its token, `PREVIEWD_TOKEN` in
-`deploy/.env` on that machine. The server needs no change.
+its `.env`. The server needs no change.
 
 ## 1. Save the token
 

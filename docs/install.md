@@ -3,8 +3,8 @@
 You need:
 
 - A Linux machine with [Docker Engine](https://docs.docker.com/engine/install/)
-  25 or later and the Compose plugin. previewd uses `127.0.0.1:8080`; if that is
-  taken, put another address into `deploy/.env` first, such as
+  25 or later and the Compose plugin. x86-64 and ARM64 both work. previewd uses
+  `127.0.0.1:8080`; if that is taken, put another address into `.env`, such as
   `HTTP_LISTEN=127.0.0.1:8090`.
   Use a machine of its own: previews run code from pull requests.
 - A reverse proxy with a certificate for `*.preview.example.com`, such as the
@@ -15,40 +15,58 @@ You need:
 - A wildcard DNS record for the previews, such as
   `*.preview.example.com  A  203.0.113.10`.
 
-It needs no access to GitHub.
+previewd never connects to GitHub. Only installing and updating do, to download
+the Compose file and the image.
 
 ## Install
 
 ```sh
-git clone https://github.com/z-ph/previewd
-cd previewd
-./deploy/install.sh                # behind your own reverse proxy
-./deploy/install.sh --with-caddy   # you have none
+mkdir previewd && cd previewd
+curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
 ```
 
-The installer asks for the domain, generates the token that repositories need,
-and writes both to `deploy/.env`. It builds the image, starts everything, and
-checks that the server answers at its public address with a valid certificate. At the end it
-prints what a repository needs to connect.
+Put two lines into a file `.env` next to it. The token is yours to choose, at
+least 32 letters and digits, for example from `openssl rand -hex 32`:
+
+```ini
+PREVIEWD_DOMAIN=preview.example.com
+PREVIEWD_TOKEN=...
+```
+
+```sh
+docker compose up -d --wait
+```
+
+`--wait` reports a server that does not start; `docker compose logs previewd` says
+why. `chmod 600 .env` keeps the token from other users of the machine. All other
+settings are optional, see [Configuration](configuration.md).
 
 1. [Connect your reverse proxy](proxy.md): one rule that sends
-   `*.preview.example.com` to `http://127.0.0.1:8080`. Not needed with
-   `--with-caddy`.
-2. [Connect a repository](repository.md).
+   `*.preview.example.com` to `http://127.0.0.1:8080`. If you have no proxy, add
+   `COMPOSE_PROFILES=caddy` to `.env` and run `docker compose up -d` again.
+2. Check that the server answers from the internet. This prints
+   `previewd: wrong token`, because it sends none:
+
+   ```sh
+   curl https://previewd.preview.example.com/api/previews/a/b/1
+   ```
+
+3. [Connect a repository](repository.md) with `https://previewd.preview.example.com`
+   and the token.
 
 ## What runs
 
-`deploy/docker-compose.yml` starts:
+`docker-compose.yml` starts:
 
 | Container  | What it does |
 | ---------- | ------------ |
 | `previewd` | Receives sources, deploys previews through the Docker socket, forwards requests to them. |
 | `guard`    | Keeps every container on this machine away from the cloud metadata addresses (`BLOCK_CIDRS`). |
-| `caddy`    | Only with `--with-caddy`: owns ports 80 and 443 and gets one certificate per preview. |
+| `caddy`    | Only with `COMPOSE_PROFILES=caddy`: owns ports 80 and 443 and gets one certificate per preview. |
 
 ## Everyday commands
 
-Run these in `deploy/`:
+Run these in the directory with `docker-compose.yml`:
 
 ```sh
 docker compose exec previewd previewd ls            # list previews
@@ -64,13 +82,13 @@ remove the label.
 ## Update
 
 ```sh
-git pull
-./deploy/install.sh
+curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
+docker compose pull
+docker compose up -d --wait
 ```
 
 Previews keep running. They do not answer for the few seconds in which previewd
-restarts. The installer keeps the settings in `deploy/.env`. After you edit that
-file or `deploy/caddy/Caddyfile`, run the installer again.
+restarts. After you edit `.env`, run `docker compose up -d` again.
 
 ## Disk space
 
@@ -83,23 +101,23 @@ share them; `docker image prune --all` deletes the unused ones.
 ## Uninstall
 
 Remove the previews first, with `destroy` or by removing the labels, and delete
-the workflow from the repositories. Then, in `deploy/`:
+the workflow from the repositories. Then:
 
 ```sh
 docker compose stop guard
 docker compose run --rm --no-deps guard remove
-docker compose --profile caddy down --volumes --rmi local
+docker compose --profile caddy down --volumes --rmi all
 ```
 
 ## Troubleshooting
 
-**The installer cannot reach the server.** The DNS record must point
+**The server does not answer from the internet.** The DNS record must point
 to the reverse proxy. `curl -i http://127.0.0.1:8080/` shows whether previewd
 itself runs: it answers 404 and the host it was asked for. If the public address
 gives the same answer with a wrong host, the proxy does not pass on the `Host`
 header.
 
-With `--with-caddy`, ports 80 and 443 must be open in the firewall and in the
+With `COMPOSE_PROFILES=caddy`, ports 80 and 443 must be open in the firewall and in the
 security group of your cloud. `docker compose logs caddy` shows why a
 certificate was refused. Caddy tries Let's Encrypt first and then ZeroSSL:
 
@@ -119,7 +137,7 @@ certificate was refused. Caddy tries Let's Encrypt first and then ZeroSSL:
 
 **`guard` is unhealthy.** Docker uses its nftables firewall backend, which the
 guard does not support. Block the metadata addresses yourself and set
-`BLOCK_CIDRS=` in `deploy/.env`.
+`BLOCK_CIDRS=` in `.env`.
 
 ## Security
 

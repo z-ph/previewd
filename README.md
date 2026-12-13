@@ -21,17 +21,28 @@ them, and a repository moves to another server by changing two values.
 On a Linux machine with Docker:
 
 ```sh
-git clone https://github.com/z-ph/previewd
-cd previewd
-./deploy/install.sh
+mkdir previewd && cd previewd
+curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
+```
+
+Put two lines into a file `.env` next to it. The token is yours to choose, at
+least 32 letters and digits, for example from `openssl rand -hex 32`:
+
+```ini
+PREVIEWD_DOMAIN=preview.example.com
+PREVIEWD_TOKEN=...
+```
+
+```sh
+docker compose up -d --wait
 ```
 
 Let the reverse proxy you already run (nginx, Caddy, Traefik, ...) send
-`*.preview.example.com` to `http://127.0.0.1:8080`. If you have none, install
-with `--with-caddy`, which also takes care of certificates.
+`*.preview.example.com` to `http://127.0.0.1:8080`. If you have none, add the line
+`COMPOSE_PROFILES=caddy`: a Caddy then takes care of that and of certificates.
 
-Then, in each repository, save the token from `deploy/.env` as the Actions
-secret `PREVIEWD_TOKEN` and add a workflow:
+Then, in each repository, save the token as the Actions secret
+`PREVIEWD_TOKEN` and add a workflow:
 
 ```yaml
 # .github/workflows/preview.yml
@@ -106,7 +117,7 @@ internal/backend     Backend extension point (compose, fake)
 internal/reconcile   desired vs actual state, one lock per pull request
 internal/server      HTTP: forwarding to previews, /api/previews, /caddy-ask, /healthz
 action.yml, action/  the GitHub Action: pull request events, approvals, the comment
-deploy/              Compose file, installer, optional Caddy, metadata guard
+deploy/              Compose file with the optional Caddy, metadata guard
 docs/  examples/
 ```
 

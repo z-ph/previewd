@@ -1,6 +1,6 @@
-# previewd, for use behind your reverse proxy or the Caddy in the profile
-# "caddy". Settings come from .env next to this file; install.sh creates it.
-# See docs/install.md and docs/configuration.md.
+# previewd. This file and a .env next to it with PREVIEWD_DOMAIN and
+# PREVIEWD_TOKEN are all that a machine needs: docker compose up -d
+# https://github.com/z-ph/previewd/blob/main/docs/install.md
 name: previewd
 
 x-service: &service
@@ -12,14 +12,11 @@ x-service: &service
 services:
   previewd:
     <<: *service
-    image: previewd:local
-    build:
-      context: ..
-      args:
-        VERSION: ${VERSION:-dev}
-        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    image: ${IMAGE:-ghcr.io/z-ph/previewd:v1}
     env_file: .env
     environment:
+      PREVIEWD_DOMAIN: ${PREVIEWD_DOMAIN:?is missing in .env, for example preview.example.com}
+      PREVIEWD_TOKEN: ${PREVIEWD_TOKEN:?is missing in .env. At least 32 characters, for example from openssl rand -hex 32}
       # Fixed by this file: the networks and volumes below depend on them.
       PREVIEWD_DATA_DIR: /var/lib/previewd
       PREVIEWD_NETWORK: previewd
@@ -37,30 +34,10 @@ services:
       start_period: 30s
       start_interval: 1s
 
-  caddy:
-    <<: *service
-    profiles: [caddy]
-    image: caddy:2.11-alpine
-    environment:
-      ACME_EMAIL: ${ACME_EMAIL:-}
-      SERVER_HOST: ${SERVER_HOST:-}
-    ports:
-      - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
-    volumes:
-      - ./caddy:/etc/caddy:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    networks: [front]
-    healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2019/config/"]
-      start_period: 30s
-      start_interval: 1s
-
+  # Keeps containers away from the metadata service of the cloud.
   guard:
     <<: *service
-    image: previewd:local # built above
-    pull_policy: never
+    image: ${IMAGE:-ghcr.io/z-ph/previewd:v1}
     entrypoint: [/usr/local/bin/previewd-guard]
     command: [run]
     network_mode: host
@@ -70,6 +47,51 @@ services:
       BLOCK_CIDRS: ${BLOCK_CIDRS-169.254.0.0/16 100.100.100.200/32}
     healthcheck:
       test: [CMD, previewd-guard, check]
+      start_period: 30s
+      start_interval: 1s
+
+  # Only with COMPOSE_PROFILES=caddy in .env: for machines without a reverse
+  # proxy.
+  caddy:
+    <<: *service
+    profiles: [caddy]
+    image: caddy:2.11-alpine
+    # Not a Compose config: Compose would not notice when its content changes.
+    command: [sh, -c, 'printf "%s" "$$CADDYFILE" >/etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile']
+    environment:
+      CADDYFILE: |
+        {
+          ${ACME_EMAIL:+email ${ACME_EMAIL}}
+          # Certificates are issued only for hosts of existing previews.
+          on_demand_tls {
+            ask http://previewd:8080/caddy-ask
+          }
+        }
+        (previewd) {
+          reverse_proxy previewd:8080 {
+            lb_try_duration 10s # previewd may be restarting
+          }
+        }
+        # Repositories push their pull requests here.
+        https://${SERVER_HOST:-previewd.${PREVIEWD_DOMAIN}} {
+          import previewd
+        }
+        # Preview hosts.
+        https:// {
+          tls {
+            on_demand
+          }
+          import previewd
+        }
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [front]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2019/config/"]
       start_period: 30s
       start_interval: 1s
 

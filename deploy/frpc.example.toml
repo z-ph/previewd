@@ -1,5 +1,5 @@
 # frp client for a previewd machine without a public address, see
-# docs/tunnel.md. Copy it outside the repository: it will hold your token.
+# docs/tunnel.md.
 serverAddr = "203.0.113.10"
 serverPort = 7000
 auth.method = "token"
@@ -14,7 +14,7 @@ localIP = "127.0.0.1"
 localPort = 8080 # HTTP_LISTEN
 remotePort = 18080
 
-# Or, with install.sh --with-caddy, for a public server without one.
+# Or, with COMPOSE_PROFILES=caddy, for a public server without one.
 # [[proxies]]
 # name = "previewd-http"
 # type = "tcp"
