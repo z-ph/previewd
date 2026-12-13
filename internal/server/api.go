@@ -88,6 +88,10 @@ func api(token string, d Deployer, log *slog.Logger) http.Handler {
 			http.Error(w, "sha must be a complete commit id", http.StatusBadRequest)
 			return
 		}
+		if r.ContentLength > maxArchive {
+			refuse(w, r, log, &http.MaxBytesError{Limit: maxArchive})
+			return
+		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(pushTimeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(pushTimeout + time.Minute))

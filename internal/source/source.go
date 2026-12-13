@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/z-ph/previewd/internal/spec"
 )
@@ -73,16 +74,42 @@ func (d *Dir) file(ref spec.PRRef, sha string) string {
 	return filepath.Join(d.dir(ref), sha+".tar.gz")
 }
 
-// Keep makes a the sources of ref at commit sha, replacing those of any
-// other commit.
+// Keep makes a the sources of ref at commit sha. Those of other commits stay
+// until Prune, so that there is no moment without the sources of the commit on
+// record.
 func (d *Dir) Keep(ref spec.PRRef, sha string, a Archive) error {
-	if err := d.Delete(ref); err != nil {
-		return err
-	}
-	if err := os.Mkdir(d.dir(ref), 0o700); err != nil {
+	if err := os.MkdirAll(d.dir(ref), 0o700); err != nil {
 		return err
 	}
 	return os.Rename(a.path, d.file(ref, sha))
+}
+
+// Prune deletes the sources of ref at commits other than sha.
+func (d *Dir) Prune(ref spec.PRRef, sha string) error {
+	return deleteExcept(d.dir(ref), filepath.Base(d.file(ref, sha)))
+}
+
+// DeleteExcept deletes the sources of all previews but refs.
+func (d *Dir) DeleteExcept(refs []spec.PRRef) error {
+	keep := []string{incoming}
+	for _, ref := range refs {
+		keep = append(keep, ref.Project())
+	}
+	return deleteExcept(d.path, keep...)
+}
+
+func deleteExcept(dir string, keep ...string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if !slices.Contains(keep, e.Name()) {
+			errs = append(errs, os.RemoveAll(filepath.Join(dir, e.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Extract unpacks the sources of ref at commit sha into dest, which must not

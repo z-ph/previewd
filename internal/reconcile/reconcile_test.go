@@ -458,6 +458,12 @@ func TestExpire(t *testing.T) {
 	if w.wantStatus(spec.StatusReady); w.ups() != 2 {
 		t.Error("an update of an old preview lost its volumes")
 	}
+	w.mustSync(w.push(sha2)) // the same commit counts, too
+	w.now = w.now.Add(23 * time.Hour)
+	w.mustSync(request{})
+	if w.wantStatus(spec.StatusReady); w.ups() != 2 {
+		t.Error("deployed a commit that was running")
+	}
 	w.now = w.now.Add(2 * time.Hour)
 	w.mustSync(request{})
 	w.wantGone()
@@ -476,6 +482,9 @@ func TestLimit(t *testing.T) {
 	w.mustFail(w.push(sha1))
 	if p := w.wantStatus(spec.StatusFailed); !strings.Contains(p.Error, "limit of 1 previews") || p.URL != "" {
 		t.Errorf("preview %+v", p)
+	}
+	if _, err := os.Stat(filepath.Join(w.sources, ref.Project())); err == nil {
+		t.Error("sources kept beyond the limit")
 	}
 	syncOther(w.push(sha2)) // an existing preview may still update
 	syncOther(request{remove: true})

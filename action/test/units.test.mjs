@@ -29,8 +29,8 @@ test('parseEvent', () => {
   }
 
   const comment = (body, { action = 'created', type = 'User', pull_request = {} } = {}) =>
-    parseEvent('issue_comment', { action, issue: { number: 7, pull_request }, comment: { body, user: { login: 'alice', type } } }, 'preview')
-  const approval = { number: 7, withdraws: false, approval: { sha, by: 'alice' } }
+    parseEvent('issue_comment', { action, issue: { number: 7, pull_request }, comment: { body, user: { login: 'alice', type }, created_at: 'now' } }, 'preview')
+  const approval = { number: 7, withdraws: false, approval: { sha, by: 'alice', at: 'now' } }
   assert.deepEqual(comment(`/preview ${sha}`), approval)
   assert.deepEqual(comment(` /preview \t${sha.toUpperCase()}\r\n`), approval)
   for (const body of ['/preview', `/preview ${sha.slice(1)}`, `/preview ${sha}a`, `/preview ${sha}\nthanks`, `> /preview ${sha}`, `/previews ${sha}`]) {
@@ -91,6 +91,15 @@ test('Server', async (t) => {
   }
 })
 
+test('Server.push tries once if told so', async (t) => {
+  const { address, seen } = await listen(t, () => [504])
+  const s = new Server({ address, token: 't', repo: 'acme/app', number: 7 })
+  const file = join(await mkdtemp(join(tmpdir(), 'previewd-test-')), 'f')
+  await writeFile(file, 'sources')
+  await assert.rejects(s.push(sha, file, { once: true }), /504/)
+  assert.equal(seen.length, 1)
+})
+
 test('Server refuses to send the token in the clear', () => {
   const make = (address) => new Server({ address, token: 't', repo: 'a/b', number: 1 })
   for (const address of ['http://example.com', 'example.com', 'ftp://example.com']) assert.throws(() => make(address), /"server" must/)
@@ -113,6 +122,11 @@ test('GitHub', async (t) => {
       'GET /collaborators/bob/permission': [200, { permission: 'read' }],
       [`GET /tarball/${sha}`]: [302, '', { location: '/codeload' }],
       'GET /codeload': [200, 'tarball'],
+      'GET /issues/7/events?per_page=100&page=1': [200, [
+        { event: 'closed', created_at: '2026-01-01T00:00:00Z' },
+        { event: 'unlabeled', label: { name: 'Preview' }, created_at: '2026-01-02T00:00:00Z' },
+        { event: 'unlabeled', label: { name: 'bug' }, created_at: '2026-01-04T00:00:00Z' },
+      ]],
       'PATCH /issues/comments/5': [200, {}],
       'POST /issues/7/comments': [201, {}],
       'GET /pulls/9': [403, { message: 'no access' }],
@@ -123,6 +137,10 @@ test('GitHub', async (t) => {
   assert.deepEqual(await gh.pull(8), { number: 8, open: false, labels: [], sha, fork: true })
   await assert.rejects(gh.pull(9), /no access/)
   assert.deepEqual([await gh.canWrite('alice'), await gh.canWrite('bob'), await gh.canWrite('eve')], [true, false, false])
+
+  for (const [time, want] of [['2026-01-01T00:00:00Z', true], ['2026-01-02T00:00:00Z', true], ['2026-01-03T00:00:00Z', false]]) {
+    assert.equal(await gh.withdrawnSince(7, 'preview', time), want, time)
+  }
 
   const file = join(await mkdtemp(join(tmpdir(), 'previewd-test-')), 'f')
   await gh.archive(sha, file)

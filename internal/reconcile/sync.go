@@ -32,8 +32,14 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 	if req.push == nil {
 		return nil
 	}
+	r.setRevived(ref, false)
 	if exists && p.Status == spec.StatusReady && p.HeadSHA == req.push.sha {
-		return r.maintain(ctx, p) // a client asked twice
+		// It runs already, but it is wanted for longer.
+		p.PushedAt = req.push.at
+		if p, err = r.o.Store.Put(ctx, p); err != nil {
+			return err
+		}
+		return r.maintain(ctx, p)
 	}
 	p.Ref = ref
 	return r.accept(ctx, p, *req.push)
@@ -55,10 +61,15 @@ func (r *Reconciler) accept(ctx context.Context, p spec.Preview, in push) error 
 		return err
 	}
 	if full {
+		if err := r.o.Sources.Delete(p.Ref); err != nil {
+			r.log.Warn("delete sources", "pr", p.Ref.String(), "err", err)
+		}
 		return r.fail(ctx, p, &stepError{what: "not deployed",
 			err: fmt.Errorf("the limit of %d previews is reached. Delete another preview, then try again", r.o.MaxPreviews)})
 	}
-	r.setRevived(p.Ref, false)
+	if err := r.o.Sources.Prune(p.Ref, p.HeadSHA); err != nil {
+		r.log.Warn("delete replaced sources", "pr", p.Ref.String(), "err", err)
+	}
 	return r.deploy(ctx, p)
 }
 

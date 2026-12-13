@@ -20,16 +20,8 @@ export async function converge(event, { github, server, label, allowForks, dir, 
     if (Date.now() > end) throw new Error('The server did not finish within an hour.')
     await sleep(poll)
   }
-  const remove = async () => {
-    let state = await server.state()
-    while (state.status !== 'none') {
-      if (state.status !== 'deleting') state = await server.remove()
-      if (state.status === 'none') break
-      await wait()
-      state = await server.state()
-    }
-  }
   const wanted = (pr) => pr.open && pr.labels.some((l) => sameName(l, label))
+  const superseded = (pr, sha) => !wanted(pr) || (!pr.fork && pr.sha !== sha)
 
   let approved // a commit of a fork that this run may push
   if (event.approval) {
@@ -40,50 +32,59 @@ export async function converge(event, { github, server, label, allowForks, dir, 
     }
     approved = sha
   }
-  if (event.withdraws && (await github.pull(number)).fork) {
-    // Even if the label is back by now: it takes less access to add a label
-    // than to approve.
-    await remove()
-  }
+  // An approval ends when the label is removed or the pull request is closed,
+  // even if the label is back by now: it takes less access to add a label than
+  // to approve.
+  const withdrawn = async () => Boolean(event.approval) && (await github.withdrawnSince(number, label, event.approval.at))
+  let revoke = event.withdraws && (await github.pull(number)).fork
 
   const pushes = new Map()
   for (;;) {
     const pr = await github.pull(number)
-    if (!wanted(pr)) {
-      await remove()
-      await github.comment(number, text.deleted, { create: false })
+    const state = await server.state()
+    const unwanted = !wanted(pr) || (pr.fork && !allowForks)
+    if (unwanted || revoke) {
+      if (state.status !== 'none') {
+        if (state.status !== 'deleting') await server.remove()
+        await wait()
+        continue // look again: the label may be back
+      }
+      revoke = false
+      if (!unwanted) continue
+      if (wanted(pr)) await github.comment(number, text.forksDisabled)
+      else await github.comment(number, text.deleted, { create: false })
       log('The pull request has no preview.')
       return true
     }
-    if (pr.fork && !allowForks) {
-      await remove()
-      await github.comment(number, text.forksDisabled)
-      return true
-    }
-    const state = await server.state()
+    if (approved && (await withdrawn())) approved = undefined
     // Without a new approval, a fork keeps the commit that was pushed before.
     const sha = pr.fork ? approved ?? state.sha : pr.sha
     if (!sha) {
       await github.comment(number, text.notApproved + text.approvalHint(pr.sha))
       return true
     }
-    const hint = pr.fork && sha !== pr.sha ? text.approvalHint(pr.sha) : ''
+    const hint = (now) => (now.fork && sha !== now.sha ? text.approvalHint(now.sha) : '')
 
     const count = pushes.get(sha) ?? 0
     const mayPush = !pr.fork || approved
     const retry = state.status === 'failed' && count === 0
     if (mayPush && (state.sha !== sha || state.status === 'deleting' || retry)) {
+      await github.comment(number, text.deploying(sha) + hint(pr))
       try {
         if (count === maxPushes) throw new Error('The server did not start the deployment. Its log has the details.')
         pushes.set(sha, count + 1)
-        await github.comment(number, text.deploying(sha) + hint)
         const file = join(dir, `${sha}.tar.gz`)
         await github.archive(sha, file)
+        // Downloading takes a while. Do not run what is not wanted any more.
+        if (superseded(await github.pull(number), sha) || (pr.fork && (await withdrawn()))) continue
         log(`Pushing ${sha}`)
-        await server.push(sha, file)
-        approved = undefined // used up: it must not outlive a withdrawal
+        await server.push(sha, file, { once: pr.fork })
+        approved = undefined // used up
       } catch (err) {
-        await github.comment(number, text.failed({ sha, error: err.message }, { fork: pr.fork, label }) + hint)
+        const now = await github.pull(number)
+        if (superseded(now, sha)) continue // the commit may be gone for that reason
+        const body = text.failed({ sha, error: err.message }, { fork: pr.fork, label }) + hint(now)
+        await github.comment(number, body).catch(() => {}) // err matters more
         throw err
       }
     }
@@ -97,10 +98,14 @@ export async function converge(event, { github, server, label, allowForks, dir, 
       continue // another run changed it, or the server lost the push
     }
     const after = await github.pull(number)
-    if (!wanted(after) || (!after.fork && after.sha !== sha)) continue
+    if (superseded(after, sha)) continue
+    if (after.fork && sha === event.approval?.sha && (await withdrawn())) {
+      revoke = true // while the push was on its way
+      continue
+    }
 
     const ok = now.status === 'ready'
-    await github.comment(number, (ok ? text.ready(now) : text.failed(now, { fork: pr.fork, label })) + hint)
+    await github.comment(number, (ok ? text.ready(now) : text.failed(now, { fork: after.fork, label })) + hint(after))
     log(ok ? `The preview is ready: ${now.url}` : 'The preview failed. The comment on the pull request has the details.')
     return ok
   }

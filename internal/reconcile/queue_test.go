@@ -59,14 +59,14 @@ func TestQueueKeepsTheNewest(t *testing.T) {
 	add(del, request{})
 	newest(del)
 	add(b, del)
-	add(request{}, request{}) // a pass does not replace a request
-	newest(b)
+	add(request{}, request{})                   // a pass does not replace a request
+	newest(request{push: b.push, remove: true}) // deletes first
 	release <- struct{}{}
 	<-started
 	release <- struct{}{}
 	waitFor(t, func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.jobs) == 0 })
 	newest(request{})
-	if want := []request{a, b}; !reflect.DeepEqual(got, want) {
+	if want := []request{a, {push: b.push, remove: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("passes %+v, want %+v", got, want)
 	}
 
@@ -144,6 +144,52 @@ func TestRun(t *testing.T) {
 	if left, _ := os.ReadDir(filepath.Join(w.sources, ".incoming")); len(left) != 0 {
 		t.Errorf("uploads left: %v", left)
 	}
+}
+
+func TestDeleteStopsADeployment(t *testing.T) {
+	w := newWorld(t, nil)
+	w.backend.gate = make(chan struct{}) // stays closed
+	stop, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); w.r.Run(stop) }()
+	gone := func() bool { _, err := w.r.State(ctx, ref); return errors.Is(err, store.ErrNotFound) }
+
+	w.pushTo(ref, sha1)
+	waitFor(t, func() bool { return w.backend.running() == 1 })
+	if err := w.r.Delete(ref); err != nil {
+		t.Fatal(err)
+	}
+	w.pushTo(ref, sha2) // deletes first, then deploys
+	waitFor(t, func() bool {
+		p, err := w.store.Get(ctx, ref)
+		return err == nil && p.HeadSHA == sha2 && w.backend.running() == 1
+	})
+	if err := w.r.Delete(ref); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, gone)
+	cancel()
+	<-done
+	w.wantGone()
+}
+
+// A client must not take a preview for deleted while a push is being worked
+// on that has not written its row yet.
+func TestStateOfADeletionBehindAPush(t *testing.T) {
+	w := newWorld(t, nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	w.r.queue = newQueue(func(context.Context, spec.PRRef, request) { started <- struct{}{}; <-release })
+	w.r.queue.open(ctx)
+	w.pushTo(ref, sha1)
+	<-started
+	if err := w.r.Delete(ref); err != nil {
+		t.Fatal(err)
+	}
+	w.wantState(spec.StatusDeleting, "")
+	release <- struct{}{}
+	<-started
+	release <- struct{}{}
+	w.r.queue.close()
 }
 
 // Claiming is serialised: concurrent workers cannot overshoot the limit.

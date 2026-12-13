@@ -9,7 +9,7 @@ export const sameName = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerC
 // to null if it does not concern the preview:
 //   number     the pull request
 //   withdraws  true if it takes back the approval of a fork's commit
-//   approval   {sha, by}, not checked yet whether that account may approve
+//   approval   {sha, by, at}, not checked yet whether that account may approve
 export function parseEvent(name, payload, label) {
   switch (name) {
     case 'pull_request':
@@ -24,7 +24,7 @@ export function parseEvent(name, payload, label) {
       const { action, issue, comment } = payload
       const command = approval.exec(comment.body.trim())
       if (action !== 'created' || !issue.pull_request || !command || comment.user.type !== 'User') return null
-      return { number: issue.number, withdraws: false, approval: { sha: command[1].toLowerCase(), by: comment.user.login } }
+      return { number: issue.number, withdraws: false, approval: { sha: command[1].toLowerCase(), by: comment.user.login, at: comment.created_at } }
     }
   }
   throw new Error(`previewd does not work with the event ${name}. Use pull_request, pull_request_target or issue_comment.`)

@@ -50,6 +50,16 @@ export class GitHub {
     return ['admin', 'write'].includes((await res.json()).permission)
   }
 
+  // withdrawnSince reports whether the label was removed or the pull request
+  // closed at time or later.
+  async withdrawnSince(number, label, time) {
+    for await (const e of this.list(`/issues/${number}/events`)) {
+      const withdrawal = e.event === 'closed' || (e.event === 'unlabeled' && sameName(e.label?.name, label))
+      if (withdrawal && Date.parse(e.created_at) >= Date.parse(time)) return true
+    }
+    return false
+  }
+
   // archive saves the sources of a commit to file, as a gzipped tarball.
   async archive(sha, file) {
     const res = await request(`${this.base}/tarball/${sha}`, { headers: this.headers, timeout: 600_000 })
@@ -70,11 +80,18 @@ export class GitHub {
   }
 
   async findComment(number) {
+    for await (const c of this.list(`/issues/${number}/comments`)) {
+      if (c.user?.login === author && c.body?.startsWith(marker)) return c.id
+    }
+  }
+
+  async *list(path) {
     for (let page = 1; ; page++) {
-      const res = await this.call('GET', `/issues/${number}/comments?per_page=100&page=${page}`)
-      const comments = res.ok ? await res.json() : []
-      const own = comments.find((c) => c.user?.login === author && c.body.startsWith(marker))
-      if (own || comments.length < 100) return own?.id
+      const res = await this.call('GET', `${path}?per_page=100&page=${page}`)
+      if (!res.ok) throw new Error(`GitHub does not show ${path}: HTTP ${res.status}`)
+      const items = await res.json()
+      yield* items
+      if (items.length < 100) return
     }
   }
 }

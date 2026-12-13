@@ -129,6 +129,7 @@ func New(o Options) (*Reconciler, error) {
 // Run looks at every stored preview at once and then every Interval. It
 // returns when ctx is done and all workers have stopped.
 func (r *Reconciler) Run(ctx context.Context) {
+	r.deleteOrphans(ctx)
 	r.queue.open(ctx)
 	defer func() {
 		for _, req := range r.queue.close() {
@@ -144,6 +145,22 @@ func (r *Reconciler) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// deleteOrphans deletes sources without a preview: previewd died, or the store
+// failed, after they were kept. No worker may run yet.
+func (r *Reconciler) deleteOrphans(ctx context.Context) {
+	previews, err := r.o.Store.List(ctx)
+	if err == nil {
+		refs := make([]spec.PRRef, len(previews))
+		for i, p := range previews {
+			refs[i] = p.Ref
+		}
+		err = r.o.Sources.DeleteExcept(refs)
+	}
+	if err != nil {
+		r.log.Warn("delete orphaned sources", "err", err)
 	}
 }
 
@@ -201,13 +218,14 @@ func (r *Reconciler) State(ctx context.Context, ref spec.PRRef) (spec.Preview, e
 	// Before the store: a request that ends in between is in the row.
 	req := r.queue.newest(ref)
 	p, err := r.o.Store.Get(ctx, ref)
-	if err != nil && (req.push == nil || !errors.Is(err, store.ErrNotFound)) {
+	if err != nil && (req.empty() || !errors.Is(err, store.ErrNotFound)) {
 		return p, err
 	}
+	p.Ref = ref
 	switch {
 	case req.push != nil:
-		p.Ref, p.HeadSHA, p.Status, p.Error = ref, req.push.sha, spec.StatusDeploying, ""
-	case req.remove:
+		p.HeadSHA, p.Status, p.Error = req.push.sha, spec.StatusDeploying, ""
+	case req.remove: // without a row, too: a push may be about to write one
 		p.Status = spec.StatusDeleting
 	}
 	return p, nil

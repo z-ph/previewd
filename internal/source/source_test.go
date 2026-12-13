@@ -29,6 +29,7 @@ func TestDir(t *testing.T) {
 		}
 		return a
 	}
+	extract := func(sha string) error { return d.Extract(ref, sha, filepath.Join(t.TempDir(), "src")) }
 	for _, sha := range []string{"one", "two"} {
 		a := receive(sha)
 		if err := d.Keep(ref, sha, a); err != nil {
@@ -45,8 +46,24 @@ func TestDir(t *testing.T) {
 			t.Errorf("extracted %q, want %q", b, sha)
 		}
 	}
-	if err := d.Extract(ref, "one", filepath.Join(t.TempDir(), "src")); !errors.Is(err, ErrMissing) {
+	if err := extract("one"); err != nil {
+		t.Errorf("replaced sources before Prune: %v", err)
+	}
+	if err := d.Prune(ref, "two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extract("one"); !errors.Is(err, ErrMissing) {
 		t.Errorf("replaced sources: %v", err)
+	}
+	other := spec.PRRef{Repo: ref.Repo, Number: 2}
+	if err := d.Keep(other, "one", receive("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteExcept([]spec.PRRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Extract(other, "one", filepath.Join(t.TempDir(), "src")); !errors.Is(err, ErrMissing) {
+		t.Errorf("orphaned sources: %v", err)
 	}
 
 	uploads := func() int {

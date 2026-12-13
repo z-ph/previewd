@@ -29,10 +29,12 @@ export class Server {
     return this.call('DELETE')
   }
 
-  // push asks for a deployment of the sources in file, as commit sha.
-  async push(sha, file) {
+  // push asks for a deployment of the sources in file, as commit sha. With
+  // once, it does not try again: the first attempt may have arrived, and been
+  // followed by a deletion.
+  async push(sha, file, { once = false } = {}) {
     const body = await openAsBlob(file)
-    return this.call('PUT', `?sha=${sha}`, { body, timeout: 900_000 })
+    return this.call('PUT', `?sha=${sha}`, { body, timeout: 900_000, ...(once && { patience: 0 }) })
   }
 
   async call(method, query = '', options = {}) {

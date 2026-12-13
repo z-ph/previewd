@@ -15,7 +15,7 @@ inputs:
     description: Deploy commits from forks that somebody with write access approved with the comment "/preview <commit>"
     default: "false"
   github-token:
-    description: Token for reading the pull request and writing the comment
+    description: Token of the workflow run, for reading the pull request and writing the comment. Do not set it.
     default: ${{ github.token }}
 runs:
   using: node24
