@@ -30,7 +30,8 @@ func (r *Reconciler) sync(ctx context.Context, ref spec.PRRef, req request) erro
 		return r.maintain(ctx, p)
 	}
 	if req.push == nil {
-		return nil
+		// Without a row there may be sources of a push that was cancelled.
+		return r.o.Sources.Delete(ref)
 	}
 	r.setRevived(ref, false)
 	if exists && p.Status == spec.StatusReady && p.HeadSHA == req.push.sha {

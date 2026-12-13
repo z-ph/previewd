@@ -445,6 +445,16 @@ func TestDeleteFailureRetries(t *testing.T) {
 	}
 }
 
+func TestCancelledPushLeavesNoSources(t *testing.T) {
+	w := newWorld(t, nil)
+	in := w.push(sha1).push
+	if err := w.opts.Sources.Keep(ref, in.sha, in.archive); err != nil { // and no row
+		t.Fatal(err)
+	}
+	w.mustSync(request{remove: true})
+	w.wantGone()
+}
+
 func TestExpire(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.Expire = 24 * time.Hour })
 	w.mustSync(w.push(sha1))

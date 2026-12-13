@@ -217,6 +217,23 @@ test('a withdrawn approval is not used', async (t) => {
   await t.test('while downloading', async () => {
     assert.deepEqual(await late((w) => (w.onArchive = () => (w.withdrawnAt = 2))), ['archive a'])
   })
+  await t.test('nor held against a newer one', async () => {
+    const w = world({ fork: true, allowForks: true })
+    w.withdrawnAt = 1
+    await w.run(approve(a, 'maintainer', 2))
+    await w.run(approve(a, 'maintainer', 1)) // starts late
+    assert.deepEqual([w.state.status, w.calls], ['ready', ['archive a', 'push a']])
+  })
+  await t.test('nor held against a commit approved meanwhile', async () => {
+    const w = world({ fork: true, allowForks: true })
+    w.onSleep = () => {
+      w.withdrawnAt = 2
+      w.state = { status: 'ready', sha: b, url }
+      w.onSleep = () => {}
+    }
+    await w.run(approve(a))
+    assert.deepEqual([w.state, w.calls], [{ status: 'ready', sha: b, url }, ['archive a', 'push a']])
+  })
   await t.test('while the push is on its way', async () => {
     const calls = await late((w) => (w.onSleep = () => (w.withdrawnAt = 2)))
     assert.deepEqual(calls, ['archive a', 'push a', 'remove'])

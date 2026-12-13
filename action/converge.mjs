@@ -36,6 +36,7 @@ export async function converge(event, { github, server, label, allowForks, dir, 
   // even if the label is back by now: it takes less access to add a label than
   // to approve.
   const withdrawn = async () => Boolean(event.approval) && (await github.withdrawnSince(number, label, event.approval.at))
+  let unconfirmed = false // pushed a commit of a fork, withdrawal not checked since
   let revoke = event.withdraws && (await github.pull(number)).fork
 
   const pushes = new Map()
@@ -45,8 +46,11 @@ export async function converge(event, { github, server, label, allowForks, dir, 
     const unwanted = !wanted(pr) || (pr.fork && !allowForks)
     if (unwanted || revoke) {
       if (state.status !== 'none') {
-        if (state.status !== 'deleting') await server.remove()
-        await wait()
+        let now = state.status === 'deleting' ? state : await server.remove()
+        while (now.status === 'deleting') {
+          await wait()
+          now = await server.state()
+        }
         continue // look again: the label may be back
       }
       revoke = false
@@ -69,15 +73,16 @@ export async function converge(event, { github, server, label, allowForks, dir, 
     const mayPush = !pr.fork || approved
     const retry = state.status === 'failed' && count === 0
     if (mayPush && (state.sha !== sha || state.status === 'deleting' || retry)) {
-      await github.comment(number, text.deploying(sha) + hint(pr))
       try {
         if (count === maxPushes) throw new Error('The server did not start the deployment. Its log has the details.')
+        await github.comment(number, text.deploying(sha) + hint(pr))
         pushes.set(sha, count + 1)
         const file = join(dir, `${sha}.tar.gz`)
         await github.archive(sha, file)
         // Downloading takes a while. Do not run what is not wanted any more.
         if (superseded(await github.pull(number), sha) || (pr.fork && (await withdrawn()))) continue
         log(`Pushing ${sha}`)
+        unconfirmed = pr.fork
         await server.push(sha, file, { once: pr.fork })
         approved = undefined // used up
       } catch (err) {
@@ -94,14 +99,16 @@ export async function converge(event, { github, server, label, allowForks, dir, 
       now = await server.state()
     }
     if (now.sha !== sha || !['ready', 'failed'].includes(now.status)) {
+      unconfirmed = false
       await wait()
       continue // another run changed it, or the server lost the push
     }
     const after = await github.pull(number)
     if (superseded(after, sha)) continue
-    if (after.fork && sha === event.approval?.sha && (await withdrawn())) {
-      revoke = true // while the push was on its way
-      continue
+    if (unconfirmed) {
+      unconfirmed = false
+      revoke = await withdrawn() // while the push was on its way
+      if (revoke) continue
     }
 
     const ok = now.status === 'ready'
