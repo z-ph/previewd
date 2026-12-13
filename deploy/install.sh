@@ -42,7 +42,7 @@ ask PREVIEWD_DOMAIN "Domain for previews, e.g. preview.example.com"
 domain="$(setting PREVIEWD_DOMAIN)"
 ask SERVER_HOST "Host that repositories connect to" "previewd.$domain"
 [ -n "$(setting PREVIEWD_TOKEN)" ] ||
-  save PREVIEWD_TOKEN "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  save PREVIEWD_TOKEN "${PREVIEWD_TOKEN:-$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}"
 
 # Compose reads COMPOSE_PROFILES from .env. An address for certificates without
 # it is from a version that always installed Caddy.
