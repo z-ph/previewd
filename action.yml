@@ -1,0 +1,22 @@
+name: previewd
+description: Deploys a preview of a pull request to your previewd server and posts its address
+author: z-ph
+inputs:
+  server:
+    description: Address of the server, such as https://previewd.preview.example.com
+    required: true
+  token:
+    description: PREVIEWD_TOKEN of the server
+    required: true
+  label:
+    description: Label that opts a pull request in
+    default: preview
+  allow-forks:
+    description: Deploy commits from forks that somebody with write access approved with the comment "/preview <commit>"
+    default: "false"
+  github-token:
+    description: Token of the workflow run, for reading the pull request and writing the comment. Do not set it.
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: action/main.mjs

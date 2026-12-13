@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,9 +11,9 @@ import (
 	"time"
 
 	"github.com/z-ph/previewd/internal/backend/compose"
-	"github.com/z-ph/previewd/internal/github"
 	"github.com/z-ph/previewd/internal/reconcile"
 	"github.com/z-ph/previewd/internal/server"
+	"github.com/z-ph/previewd/internal/source"
 	"github.com/z-ph/previewd/internal/store"
 )
 
@@ -34,9 +33,6 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 	if len(args) != 0 {
 		return errUsage
 	}
-	if c.webhookSecret == "" {
-		return errors.New("PREVIEWD_WEBHOOK_SECRET is required")
-	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 
 	st, err := openStore(ctx, c)
@@ -44,7 +40,7 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 		return err
 	}
 	defer st.Close()
-	gh, err := github.New(github.Options{Token: c.token, BaseURL: c.githubAPI})
+	sources, err := source.Open(c.sourcesDir(), source.Limits{})
 	if err != nil {
 		return err
 	}
@@ -53,27 +49,20 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 		return err
 	}
 	rec, err := reconcile.New(reconcile.Options{
-		GitHub: gh, Store: st, Backend: backend,
-		Repos: c.repos, Domain: c.domain, Label: c.label, AllowForks: c.allowForks,
+		Store: st, Sources: sources, Backend: backend, Domain: c.domain,
 		WorkDir: c.workDir(), Redact: []string{c.dataDir},
-		MaxPreviews: c.maxPreviews, MaxDeploys: c.maxDeploys, Logger: log,
+		MaxPreviews: c.maxPreviews, MaxDeploys: c.maxDeploys, Expire: c.expire, Logger: log,
 	})
 	if err != nil {
 		return err
 	}
 
-	failed := make(chan error, 2)
-	closeInternal, err := listen(c.internalListen, server.Internal(st, log), failed)
+	failed := make(chan error, 1)
+	stopServing, err := listen(c.listen, server.New(c.token, st, rec, log), failed)
 	if err != nil {
 		return err
 	}
-	defer closeInternal()
-	closePublic, err := listen(c.listen, server.Public([]byte(c.webhookSecret), st, rec.HandleEvent, log), failed)
-	if err != nil {
-		return err
-	}
-	log.Info("previewd started", "version", version, "listen", c.listen, "internal", c.internalListen,
-		"domain", c.domain, "repos", fmt.Sprint(c.repos))
+	log.Info("previewd started", "version", version, "listen", c.listen, "domain", c.domain)
 
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
@@ -86,9 +75,7 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 	case <-ctx.Done():
 		log.Info("shutting down")
 	}
-	// Refuse webhooks before the work stops: GitHub must not be told that an
-	// event was accepted when nobody will look at it.
-	closePublic()
+	stopServing()
 	stopWork()
 	<-done
 	return err

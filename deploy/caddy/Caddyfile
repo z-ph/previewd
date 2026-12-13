@@ -15,8 +15,8 @@
 	}
 }
 
-# GitHub delivers webhooks here.
-https://{$WEBHOOK_HOST} {
+# Repositories push their pull requests here.
+https://{$SERVER_HOST} {
 	import previewd
 }
 

@@ -14,9 +14,8 @@ You need:
   a Caddy: that needs ports 80 and 443 free and open to the internet.
 - A wildcard DNS record for the previews, such as
   `*.preview.example.com  A  203.0.113.10`.
-- A GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
-  for the repositories you want previews of, with *Contents* read,
-  *Issues* read and write, and *Pull requests* read and write.
+
+It needs no access to GitHub.
 
 ## Install
 
@@ -27,10 +26,10 @@ cd previewd
 ./deploy/install.sh --with-caddy   # you have none
 ```
 
-The installer asks for the domain, the repositories and the token, and writes
-them to `deploy/.env`. It builds the image, starts everything, and checks that
-the webhook address answers with a valid certificate. At the end it prints what
-to enter in GitHub.
+The installer asks for the domain, generates the token that repositories need,
+and writes both to `deploy/.env`. It builds the image, starts everything, and
+checks that the server answers at its public address with a valid certificate. At the end it
+prints what a repository needs to connect.
 
 1. [Connect your reverse proxy](proxy.md): one rule that sends
    `*.preview.example.com` to `http://127.0.0.1:8080`. Not needed with
@@ -43,7 +42,7 @@ to enter in GitHub.
 
 | Container  | What it does |
 | ---------- | ------------ |
-| `previewd` | Listens for webhooks, deploys previews through the Docker socket, forwards requests to them. |
+| `previewd` | Receives sources, deploys previews through the Docker socket, forwards requests to them. |
 | `guard`    | Keeps every container on this machine away from the cloud metadata addresses (`BLOCK_CIDRS`). |
 | `caddy`    | Only with `--with-caddy`: owns ports 80 and 443 and gets one certificate per preview. |
 
@@ -58,7 +57,9 @@ docker compose exec previewd previewd destroy 12    # delete its preview
 docker compose logs -f previewd                     # what previewd is doing
 ```
 
-With several repositories, write `owner/name#12` instead of `12`.
+Write `owner/name#12` instead of `12` if several repositories have a preview
+with that number. A deleted preview comes back with the next push, unless you
+remove the label.
 
 ## Update
 
@@ -82,7 +83,7 @@ share them; `docker image prune --all` deletes the unused ones.
 ## Uninstall
 
 Remove the previews first, with `destroy` or by removing the labels, and delete
-the webhook in GitHub. Then, in `deploy/`:
+the workflow from the repositories. Then, in `deploy/`:
 
 ```sh
 docker compose stop guard
@@ -92,7 +93,7 @@ docker compose --profile caddy down --volumes --rmi local
 
 ## Troubleshooting
 
-**The installer cannot reach the webhook address.** The DNS record must point
+**The installer cannot reach the server.** The DNS record must point
 to the reverse proxy. `curl -i http://127.0.0.1:8080/` shows whether previewd
 itself runs: it answers 404 and the host it was asked for. If the public address
 gives the same answer with a wrong host, the proxy does not pass on the `Host`
@@ -108,11 +109,13 @@ certificate was refused. Caddy tries Let's Encrypt first and then ZeroSSL:
 - `invalid_email`: ZeroSSL does not accept the address in `ACME_EMAIL`, such as
   a GitHub `noreply` address. Use a real one.
 
-**GitHub reports a failed delivery.** Open *Settings > Webhooks > Recent
-Deliveries*. 401 means that the secret differs from `PREVIEWD_WEBHOOK_SECRET`.
-previewd also looks for labeled pull requests every five minutes, so only a
-comment that [approves a commit](repository.md#pull-requests-from-forks) gets
-lost: write it again.
+**The job in GitHub fails.** Its last line names the reason:
+
+- *The token is not the PREVIEWD_TOKEN of the server*: update the secret.
+- *There is no previewd at the address*, *does not answer*: check `server` in the
+  workflow, and that the machine is reachable from the internet.
+- *The sources are too large*: the server accepts 512 MiB, compressed. A reverse
+  proxy often accepts less: nginx 1 MB by default, Cloudflare 100 MB.
 
 **`guard` is unhealthy.** Docker uses its nftables firewall backend, which the
 guard does not support. Block the metadata addresses yourself and set
@@ -123,8 +126,9 @@ guard does not support. Block the metadata addresses yourself and set
 - Preview addresses are public. previewd adds no login: if a preview needs one,
   the application has to provide it. Never use production secrets or real user
   data in previews.
-- Anyone who can push a branch and add a label can run code in containers on
-  this machine. Containers get no host directories, no privileges and limited
+- Anyone who has `PREVIEWD_TOKEN` can run code in containers on this machine, and
+  replace or delete every preview. That includes everybody who can push a branch
+  to a connected repository. Containers get no host directories, no privileges and limited
   memory and CPU, but they can open connections:
   - To the internet and to other machines in your private network. Add the
     addresses previews must not reach to `BLOCK_CIDRS`.
@@ -133,5 +137,6 @@ guard does not support. Block the metadata addresses yourself and set
     `INPUT` chain of the machine's firewall.
 - The guard covers IPv4. Docker networks have no IPv6 unless you turn it on in
   the Docker daemon; if you do, block the IPv6 metadata addresses yourself.
-- Pull requests from forks are not deployed unless `PREVIEWD_ALLOW_FORKS=true`,
-  and even then only the [commits a maintainer approved](repository.md#pull-requests-from-forks).
+- The server does not know who wrote the sources it receives. The action does:
+  it deploys pull requests from forks only if the workflow allows it, and only
+  [commits that a maintainer approved](repository.md#pull-requests-from-forks).

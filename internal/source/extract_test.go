@@ -1,4 +1,4 @@
-package github
+package source
 
 import (
 	"archive/tar"
@@ -12,14 +12,14 @@ import (
 	"testing"
 )
 
-func extract(t *testing.T, limits ExtractLimits, entries ...tar.Header) (string, error) {
+func extract(t *testing.T, limits Limits, entries ...tar.Header) (string, error) {
 	t.Helper()
 	dest := filepath.Join(t.TempDir(), "src")
-	return dest, ExtractTarGz(bytes.NewReader(tarGz(t, entries...)), dest, limits)
+	return dest, extractTarGz(bytes.NewReader(tarGz(t, entries...)), dest, limits)
 }
 
 func TestExtractOK(t *testing.T) {
-	dest, err := extract(t, ExtractLimits{},
+	dest, err := extract(t, Limits{},
 		tar.Header{Name: "top/", Typeflag: tar.TypeDir},
 		file("top/a/b/c.txt", "hello"),
 		tar.Header{Name: "top/run.sh", Typeflag: tar.TypeReg, Mode: 0o4777, Linkname: "#!/bin/sh"},
@@ -44,41 +44,41 @@ func TestExtractOK(t *testing.T) {
 	}
 }
 
-var globalHeader = tar.Header{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": sha}}
+var globalHeader = tar.Header{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "0123456789abcdef0123456789abcdef01234567"}}
 
 func TestExtractRejects(t *testing.T) {
 	outside := t.TempDir()
 	tests := []struct {
 		name    string
 		entries []tar.Header
-		limits  ExtractLimits
+		limits  Limits
 		want    string
 	}{
-		{"dot dot", []tar.Header{file("top/../../evil", "x")}, ExtractLimits{}, "invalid path"},
-		{"absolute", []tar.Header{file("top//etc/x", "x")}, ExtractLimits{}, "invalid path"},
-		{"backslash", []tar.Header{file(`top/a\..\..\x`, "x")}, ExtractLimits{}, "invalid path"},
-		{"hard link", []tar.Header{file("top/a", "x"), {Name: "top/b", Typeflag: tar.TypeLink, Linkname: "top/a"}}, ExtractLimits{}, "not allowed"},
-		{"device", []tar.Header{{Name: "top/dev", Typeflag: tar.TypeChar}}, ExtractLimits{}, "not allowed"},
-		{"fifo", []tar.Header{{Name: "top/p", Typeflag: tar.TypeFifo}}, ExtractLimits{}, "not allowed"},
-		{"absolute link", []tar.Header{{Name: "top/l", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}}, ExtractLimits{}, "leaves the repository"},
-		{"escaping link", []tar.Header{{Name: "top/a/l", Typeflag: tar.TypeSymlink, Linkname: "../../x"}}, ExtractLimits{}, "leaves the repository"},
-		{"empty link", []tar.Header{{Name: "top/l", Typeflag: tar.TypeSymlink, Linkname: ""}}, ExtractLimits{}, "leaves the repository"},
+		{"dot dot", []tar.Header{file("top/../../evil", "x")}, Limits{}, "invalid path"},
+		{"absolute", []tar.Header{file("top//etc/x", "x")}, Limits{}, "invalid path"},
+		{"backslash", []tar.Header{file(`top/a\..\..\x`, "x")}, Limits{}, "invalid path"},
+		{"hard link", []tar.Header{file("top/a", "x"), {Name: "top/b", Typeflag: tar.TypeLink, Linkname: "top/a"}}, Limits{}, "not allowed"},
+		{"device", []tar.Header{{Name: "top/dev", Typeflag: tar.TypeChar}}, Limits{}, "not allowed"},
+		{"fifo", []tar.Header{{Name: "top/p", Typeflag: tar.TypeFifo}}, Limits{}, "not allowed"},
+		{"absolute link", []tar.Header{{Name: "top/l", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}}, Limits{}, "leaves the repository"},
+		{"escaping link", []tar.Header{{Name: "top/a/l", Typeflag: tar.TypeSymlink, Linkname: "../../x"}}, Limits{}, "leaves the repository"},
+		{"empty link", []tar.Header{{Name: "top/l", Typeflag: tar.TypeSymlink, Linkname: ""}}, Limits{}, "leaves the repository"},
 		{"write through escaping link", []tar.Header{
 			{Name: "top/d", Typeflag: tar.TypeSymlink, Linkname: "."},
 			{Name: "top/d/l", Typeflag: tar.TypeSymlink, Linkname: "../" + filepath.Base(outside)},
-		}, ExtractLimits{}, "resolves outside"},
-		{"too many files", []tar.Header{file("top/a", ""), file("top/b", ""), file("top/c", "")}, ExtractLimits{MaxFiles: 2}, "more than 2 entries"},
-		{"too large", []tar.Header{file("top/a", "12345"), file("top/b", "67890")}, ExtractLimits{MaxBytes: 8}, "larger than 8 bytes"},
-		{"too many global headers", []tar.Header{globalHeader, globalHeader, globalHeader}, ExtractLimits{MaxFiles: 2}, "more than 2 entries"},
+		}, Limits{}, "resolves outside"},
+		{"too many files", []tar.Header{file("top/a", ""), file("top/b", ""), file("top/c", "")}, Limits{MaxFiles: 2}, "more than 2 entries"},
+		{"too large", []tar.Header{file("top/a", "12345"), file("top/b", "67890")}, Limits{MaxBytes: 8}, "larger than 8 bytes"},
+		{"too many global headers", []tar.Header{globalHeader, globalHeader, globalHeader}, Limits{MaxFiles: 2}, "more than 2 entries"},
 		{"huge metadata", []tar.Header{{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader,
-			PAXRecords: map[string]string{"comment": strings.Repeat("x", 200<<10)}}}, ExtractLimits{MaxFiles: 2, MaxBytes: 8}, "too large when decompressed"},
-		{"duplicate file", []tar.Header{file("top/a", "1"), file("top/a", "2")}, ExtractLimits{}, "exists"},
+			PAXRecords: map[string]string{"comment": strings.Repeat("x", 200<<10)}}}, Limits{MaxFiles: 2, MaxBytes: 8}, "too large when decompressed"},
+		{"duplicate file", []tar.Header{file("top/a", "1"), file("top/a", "2")}, Limits{}, "exists"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Put the destination next to "outside" so the escape target exists.
 			dest := filepath.Join(filepath.Dir(outside), "dest-"+strings.ReplaceAll(tt.name, " ", "-"))
-			err := ExtractTarGz(bytes.NewReader(tarGz(t, tt.entries...)), dest, tt.limits)
+			err := extractTarGz(bytes.NewReader(tarGz(t, tt.entries...)), dest, tt.limits)
 			t.Cleanup(func() { os.RemoveAll(dest) })
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
@@ -108,7 +108,7 @@ func TestExtractForgedSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw.Close() // the claimed content never follows
-	err := ExtractTarGz(&buf, filepath.Join(t.TempDir(), "src"), ExtractLimits{MaxBytes: 8})
+	err := extractTarGz(&buf, filepath.Join(t.TempDir(), "src"), Limits{MaxBytes: 8})
 	if err == nil || !strings.Contains(err.Error(), "larger than 8 bytes") {
 		t.Fatalf("err = %v", err)
 	}
@@ -116,10 +116,10 @@ func TestExtractForgedSize(t *testing.T) {
 
 func TestExtractDestMustNotExist(t *testing.T) {
 	dest := t.TempDir()
-	if err := ExtractTarGz(bytes.NewReader(tarGz(t, file("top/a", "x"))), dest, ExtractLimits{}); err == nil {
+	if err := extractTarGz(bytes.NewReader(tarGz(t, file("top/a", "x"))), dest, Limits{}); err == nil {
 		t.Fatal("extracted into an existing directory")
 	}
-	if err := ExtractTarGz(strings.NewReader("junk"), filepath.Join(dest, "x"), ExtractLimits{}); err == nil {
+	if err := extractTarGz(strings.NewReader("junk"), filepath.Join(dest, "x"), Limits{}); err == nil {
 		t.Fatal("junk accepted")
 	}
 }
@@ -136,4 +136,37 @@ func TestEntryName(t *testing.T) {
 			t.Errorf("entryName(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
+}
+
+// tarGz packs entries. The content of regular files is in their Linkname.
+func tarGz(t *testing.T, entries ...tar.Header) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	for _, h := range entries {
+
+		var data []byte
+		if h.Typeflag == tar.TypeReg {
+			data = []byte(h.Linkname)
+			h.Linkname = ""
+			h.Size = int64(len(data))
+		}
+		if h.Mode == 0 && h.Typeflag != tar.TypeXGlobalHeader {
+			h.Mode = 0o644
+		}
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw.Close()
+	zw.Close()
+	return buf.Bytes()
+}
+
+func file(name, content string) tar.Header {
+	return tar.Header{Name: name, Typeflag: tar.TypeReg, Linkname: content}
 }

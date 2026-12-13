@@ -49,8 +49,8 @@ func TestPutGetDelete(t *testing.T) {
 	}
 
 	c.t = c.t.Add(time.Minute)
-	p.Status, p.URL, p.CommentID, p.HeadSHA = spec.StatusReady, "https://pr-7-app.example.com", 42, "def"
-	p.ApprovedSHA, p.Initialized, p.Upstream, p.Retry = "def", true, "pv-1:80", true
+	p.Status, p.URL, p.HeadSHA = spec.StatusReady, "https://pr-7-app.example.com", "def"
+	p.Initialized, p.Upstream, p.PushedAt = true, "pv-1:80", c.t.Add(-time.Second)
 	if _, err := s.Put(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestMigrateFromVersion1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Status != spec.StatusReady || p.ApprovedSHA != "" || p.Initialized || p.Upstream != "" || p.Retry {
+	if p.Status != spec.StatusReady || p.Initialized || p.Upstream != "" || p.PushedAt.UnixMilli() != 2 {
 		t.Fatalf("migrated row = %+v", p)
 	}
 }

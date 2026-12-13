@@ -2,13 +2,17 @@
 
 Pull-request preview environments on a single Docker host.
 
-Label a pull request `preview` and previewd builds it with Docker Compose from the
-`.preview/compose.yml` in that branch, serves it
-at `https://pr-<n>-<repo>-<hash>.<your-domain>` (`<hash>` is a short
-hash of `owner/repo`, so same-named repositories of different owners do not
-clash), and posts the address as a
-comment on the pull request. Pushing new commits updates the preview; removing the
-label, closing or merging the pull request deletes it.
+Label a pull request `preview`, and a GitHub Action sends its sources to your
+previewd server. The server builds them with Docker Compose from the
+`.preview/compose.yml` in that branch and serves the result at
+`https://pr-<n>-<repo>-<hash>.<your-domain>` (`<hash>` is a short hash of
+`owner/repo`, so same-named repositories of different owners do not clash). The
+address appears as a comment on the pull request. Pushing new commits updates
+the preview; removing the label, closing or merging the pull request deletes it.
+
+Server and repositories know nothing about each other but an address and a
+token. One server takes any number of repositories without being told about
+them, and a repository moves to another server by changing two values.
 
 > Status: MVP. It works end to end; expect changes before 1.0.
 
@@ -26,8 +30,30 @@ Let the reverse proxy you already run (nginx, Caddy, Traefik, ...) send
 `*.preview.example.com` to `http://127.0.0.1:8080`. If you have none, install
 with `--with-caddy`, which also takes care of certificates.
 
-Then add the webhook the installer prints, and a `.preview/compose.yml` to your
-repository:
+Then, in each repository, save the token from `deploy/.env` as the Actions
+secret `PREVIEWD_TOKEN` and add a workflow:
+
+```yaml
+# .github/workflows/preview.yml
+name: preview
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  preview:
+    if: contains(github.event.pull_request.labels.*.name, 'preview') || github.event.label.name == 'preview'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: z-ph/previewd@v1
+        with:
+          server: https://previewd.preview.example.com
+          token: ${{ secrets.PREVIEWD_TOKEN }}
+```
+
+and a `.preview/compose.yml`:
 
 ```yaml
 services:
@@ -42,7 +68,7 @@ x-preview:
 Label a pull request `preview`, and the address appears in a comment.
 
 - [Install](docs/install.md), including updates, troubleshooting and security
-- [Connect a repository](docs/repository.md): the webhook and `.preview/compose.yml`
+- [Connect a repository](docs/repository.md): the workflow and `.preview/compose.yml`
 - [Configuration](docs/configuration.md)
 - [Use your own reverse proxy](docs/proxy.md): nginx, Caddy, Traefik
 - [Behind a tunnel](docs/tunnel.md), for machines without a public address
@@ -58,8 +84,12 @@ Label a pull request `preview`, and the address appears in a comment.
 - **One compose project per pull request.** The compose file comes from the pull
   request branch itself, so services keep their names (`db`, `api`) and connection
   strings need no rewriting.
-- **Self-healing.** Besides webhooks, previewd reconciles all open labeled pull
-  requests on start-up and every five minutes.
+- **No access to GitHub.** The server never talks to GitHub and holds none of its
+  credentials. The action reads the pull request and writes the comment with the
+  token that every workflow run gets.
+- **Self-healing.** The action compares the server with the pull request as it is
+  now, so overlapping and repeated runs do no harm. The server repairs previews
+  that stopped, and deletes those that nobody pushed to for a week.
 
 No idle stop, wake-up, queueing or access control in the MVP: preview URLs are
 public and authentication is up to the application. Do not put production secrets
@@ -71,10 +101,11 @@ or real user data into preview environments.
 cmd/previewd/        CLI: serve, ls, logs, destroy, version (only place that reads config)
 internal/spec        core types and .preview/compose.yml parsing (bottom layer)
 internal/store       SQLite persistence
-internal/github      webhooks, PR comment, source tarballs, labeled PR listing
+internal/source      uploaded source archives
 internal/backend     Backend extension point (compose, fake)
 internal/reconcile   desired vs actual state, one lock per pull request
-internal/server      HTTP: forwarding to previews, /webhook, /caddy-ask, /healthz, /api/previews
+internal/server      HTTP: forwarding to previews, /api/previews, /caddy-ask, /healthz
+action.yml, action/  the GitHub Action: pull request events, approvals, the comment
 deploy/              Compose file, installer, optional Caddy, metadata guard
 docs/  examples/
 ```

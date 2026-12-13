@@ -1,13 +1,13 @@
 # Use your own reverse proxy
 
 previewd listens on one plain HTTP port, `127.0.0.1:8080`. It finds the preview
-for each request by its `Host` header and receives GitHub's webhooks on the
-same port. Certificates, ports 80 and 443, and everything else that faces the
+for each request by its `Host` header, and repositories push to it on the same
+port. Certificates, ports 80 and 443, and everything else that faces the
 internet stay with the reverse proxy you already run. It needs:
 
 - one rule that sends `*.preview.example.com` to previewd with the original
-  `Host` header. `previewd.preview.example.com`, where GitHub sends webhooks,
-  is covered by it.
+  `Host` header. `previewd.preview.example.com`, which repositories connect to,
+  is covered by it. Request bodies of the size of your sources must get through.
 - a certificate for `*.preview.example.com`. Every pull request has its own
   host name, so a certificate for single names does not work. Certificate
   authorities issue wildcards only through a DNS challenge.
@@ -28,7 +28,7 @@ server {
 	ssl_certificate     /etc/ssl/preview.example.com/fullchain.pem;
 	ssl_certificate_key /etc/ssl/preview.example.com/privkey.pem;
 
-	client_max_body_size 0; # leave the limit to the application
+	client_max_body_size 0; # sources are larger than the default of 1 MB
 
 	location / {
 		proxy_pass http://127.0.0.1:8080;

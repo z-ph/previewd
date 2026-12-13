@@ -26,6 +26,8 @@ jobs:
           version: v2.15.0
       - name: go test
         run: go test -race -count=1 ./...
+      - name: test the action
+        run: node --test 'action/test/*.mjs'
       - name: build (static)
         env:
           CGO_ENABLED: "0"

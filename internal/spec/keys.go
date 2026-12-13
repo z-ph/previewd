@@ -11,7 +11,7 @@ var (
 	topLevelKeys = set("name", "services", "networks", "volumes")
 
 	// No hostname: Docker makes it a DNS name on the network that all previews
-	// and previewd share, so it could pose as another preview or as GitHub.
+	// and previewd share, so it could pose as another preview.
 	serviceKeys = set("image", "build", "command", "entrypoint", "environment", "env_file",
 		"depends_on", "healthcheck", "expose", "working_dir", "user", "labels", "tmpfs",
 		"volumes", "networks", "restart", "stop_grace_period", "stop_signal", "init",
