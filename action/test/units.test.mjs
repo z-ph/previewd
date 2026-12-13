@@ -13,12 +13,20 @@ import { Server } from '../server.mjs'
 const sha = 'a1'.repeat(20)
 
 test('parseEvent', () => {
-  const pr = (action, label) => parseEvent('pull_request_target', { action, number: 7, label: label && { name: label } }, 'preview')
+  const pr = (action, label, { name = 'pull_request', from = 'Acme/App' } = {}) =>
+    parseEvent(name, {
+      action, number: 7, label: label && { name: label },
+      pull_request: { head: { repo: from && { full_name: from } } }, repository: { full_name: 'acme/app' },
+    }, 'preview')
   assert.deepEqual(pr('synchronize'), { number: 7, withdraws: false })
   assert.deepEqual(pr('labeled', 'Preview'), { number: 7, withdraws: false })
   assert.deepEqual(pr('unlabeled', 'preview'), { number: 7, withdraws: true })
   assert.deepEqual(pr('closed'), { number: 7, withdraws: true })
   assert.equal(pr('unlabeled', 'bug'), null)
+  for (const from of ['mallory/app', null]) {
+    assert.equal(pr('synchronize', undefined, { from }), null)
+    assert.deepEqual(pr('synchronize', undefined, { from, name: 'pull_request_target' }), { number: 7, withdraws: false })
+  }
 
   const comment = (body, { action = 'created', type = 'User', pull_request = {} } = {}) =>
     parseEvent('issue_comment', { action, issue: { number: 7, pull_request }, comment: { body, user: { login: 'alice', type } } }, 'preview')

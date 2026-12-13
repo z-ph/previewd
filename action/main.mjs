@@ -24,7 +24,7 @@ async function main() {
   const payload = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
   const event = parseEvent(env.GITHUB_EVENT_NAME, payload, label)
   if (!event) {
-    console.log('This event is not about the preview.')
+    console.log('There is nothing to do for this event.')
     return true
   }
   const dir = await mkdtemp(join(env.RUNNER_TEMP || tmpdir(), 'previewd-'))
@@ -33,7 +33,7 @@ async function main() {
       github: new GitHub({ api: env.GITHUB_API_URL, repo: env.GITHUB_REPOSITORY, token: required('github-token') }),
       server: new Server({
         address: required('server'),
-        token: required('token', ' Is the secret set? Workflows started by Dependabot or by forks may not see it.'),
+        token: required('token', ' Is the secret set? Dependabot has secrets of its own.'),
         repo: env.GITHUB_REPOSITORY,
         number: event.number,
       }),

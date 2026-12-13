@@ -97,8 +97,8 @@ or previewd's secrets:
   accepted.
 - The HTTP port is open to the internet and to previews. Everything under `/api/`
   needs the token. It gives access to the previews of all repositories.
-- The action runs with the token and with write access to the pull request, in
-  `pull_request_target`. It must never run or check out code of the pull request.
+- The action runs with the token and with write access to the pull request, also
+  for pull requests from forks (`pull_request_target`). It must never run or check out code of the pull request.
 - Code from a fork is pushed only with `allow-forks`, and only a commit that
   somebody with write access named in an approving comment. The comment must be
   the command alone (the action's own comments quote it) with the complete commit

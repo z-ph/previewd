@@ -14,7 +14,9 @@ export function parseEvent(name, payload, label) {
   switch (name) {
     case 'pull_request':
     case 'pull_request_target': {
-      const { action, number } = payload
+      const { action, number, pull_request, repository } = payload
+      // GitHub withholds the token of the server from such a run.
+      if (name === 'pull_request' && !sameName(pull_request.head.repo?.full_name, repository.full_name)) return null
       if (['labeled', 'unlabeled'].includes(action) && !sameName(payload.label?.name, label)) return null
       return { number, withdraws: ['closed', 'unlabeled'].includes(action) }
     }
@@ -25,5 +27,5 @@ export function parseEvent(name, payload, label) {
       return { number: issue.number, withdraws: false, approval: { sha: command[1].toLowerCase(), by: comment.user.login } }
     }
   }
-  throw new Error(`previewd does not work with the event ${name}. Use pull_request_target and issue_comment.`)
+  throw new Error(`previewd does not work with the event ${name}. Use pull_request, pull_request_target or issue_comment.`)
 }

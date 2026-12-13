@@ -37,7 +37,7 @@ secret `PREVIEWD_TOKEN` and add a workflow:
 # .github/workflows/preview.yml
 name: preview
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled, unlabeled, synchronize, reopened, closed]
 permissions:
   contents: read

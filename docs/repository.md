@@ -16,12 +16,12 @@ servers.
 
 ## 2. Add the workflow
 
-`.github/workflows/preview.yml`, on the default branch:
+`.github/workflows/preview.yml`:
 
 ```yaml
 name: preview
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled, unlabeled, synchronize, reopened, closed]
 permissions:
   contents: read
@@ -47,11 +47,9 @@ Removing it, or closing or merging the pull request, deletes the preview.
 | `label` | `preview` | Another label. Change it in the `if` line too. |
 | `allow-forks` | `false` | See [Pull requests from forks](#pull-requests-from-forks). |
 
-`pull_request_target` runs the workflow of the default branch, so it works once
-this file is merged there. With the event `pull_request`, GitHub would not start
-it for pull requests with conflicts, nor tell it when one from a fork is closed.
-The job has your token: do not add steps that check out or run code of the pull
-request. The action itself only passes the sources on.
+GitHub does not run the workflow for pull requests that conflict with their base
+branch. Their preview stays as it is until the conflict is resolved, and goes
+away at the latest when it [expires](#when-is-a-preview-ready).
 
 ## 3. Add `.preview/compose.yml`
 
@@ -99,23 +97,36 @@ docker compose -f .preview/compose.yml up --build
 ## Pull requests from forks
 
 Anyone can open a pull request from a fork, and its code would run on the
-server. By default, the action does not deploy them. To deploy commits that a
-maintainer approved, add three things to the workflow:
+server. The workflow above ignores them. To deploy commits that a maintainer
+approved, change it in three places:
 
 ```yaml
 on:
-  pull_request_target:
+  pull_request_target:                 # 1. instead of pull_request
     types: [labeled, unlabeled, synchronize, reopened, closed]
-  issue_comment:                                                        # 1
+  issue_comment:                       #    and this
     types: [created]
 # ...
-    if: >-                                                              # 2
+    if: >-                             # 2. the third line is new
       contains(github.event.pull_request.labels.*.name, 'preview') || github.event.label.name == 'preview' ||
       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/preview '))
 # ...
         with:
-          allow-forks: true                                             # 3
+          allow-forks: true            # 3. new
 ```
+
+With `pull_request`, GitHub gives no secrets to runs for pull requests from
+forks. `pull_request_target` does, and always takes the workflow from the default
+branch. The action only passes the sources on. Never add a step to this workflow
+that checks out or runs code of the pull request: it could take the token.
+
+In public repositories, GitHub
+[blocks `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+unless a policy allows it. Create one in *Settings > Actions > Policies* for the
+workflow `.github/workflows/preview.yml`, with the events `pull_request_target`
+and `issue_comment`.
+
+Then, for each pull request:
 
 1. Add the label. A comment says that the newest commit is not approved.
 2. Review that commit, including `.preview/` and the Dockerfiles.
