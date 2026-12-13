@@ -63,6 +63,7 @@ why. All other settings are optional, see [Configuration](configuration.md).
 | `previewd` | Receives sources, deploys previews through the Docker socket, forwards requests to them. |
 | `guard`    | Keeps every container on this machine away from the cloud metadata addresses (`BLOCK_CIDRS`). |
 | `caddy`    | Only with `COMPOSE_PROFILES=caddy`: owns ports 80 and 443 and gets one certificate per preview. |
+| `frpc`     | Only with `COMPOSE_PROFILES=frpc`: connects to an frp server with a public address. |
 
 ## Everyday commands
 
@@ -106,7 +107,7 @@ the workflow from the repositories. Then:
 ```sh
 docker compose stop guard
 docker compose run --rm --no-deps guard remove
-docker compose --profile caddy down --volumes --rmi all
+docker compose --profile caddy --profile frpc down --volumes --rmi all
 ```
 
 ## Troubleshooting

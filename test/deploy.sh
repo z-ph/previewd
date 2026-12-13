@@ -22,10 +22,11 @@ cleanup() {
   for p in $(docker ps -a --format '{{.Label "com.docker.compose.project"}}' | grep ^smoke-test- | sort -u); do
     docker compose -p "$p" down --volumes --rmi local >/dev/null 2>&1
   done
-  [ "$status" = 0 ] || docker compose --profile caddy logs --no-color --tail 40
+  [ "$status" = 0 ] || docker compose --profile caddy --profile frpc logs --no-color --tail 40
+  docker rm --force previewd-smoke-frps >/dev/null 2>&1
   docker compose stop guard >/dev/null 2>&1
   docker compose run --rm --no-deps guard remove >/dev/null 2>&1
-  docker compose --profile caddy down --volumes >/dev/null 2>&1
+  docker compose --profile caddy --profile frpc down --volumes >/dev/null 2>&1
   docker image rm "$IMAGE" >/dev/null 2>&1
   rm -rf "$work"
 }
@@ -118,8 +119,26 @@ printf '%s\n' "ACME_EMAIL=smoke@example.com" "SERVER_HOST=$host" >>.env
 up
 expect "Caddy follows a change of .env" "$(https GET "$api")" 401
 grep -q smoke@example.com <<<"$(docker compose exec -T caddy cat /etc/caddy/Caddyfile)" || fail "Caddy does not know the address"
+
+echo "== with a tunnel"
+printf 'bindPort = 7000\nauth.token = "a\\"$b"\n' >frps.toml
+docker run --detach --name previewd-smoke-frps --network previewd-front --volume "$work/frps.toml:/frps.toml:ro" \
+  ghcr.io/fatedier/frps:v0.72.1 -c /frps.toml >/dev/null
+tunnel() { docker exec previewd-smoke-frps wget -T 5 -S -q -O /dev/null "http://127.0.0.1:$1$api" 2>&1 | awk '/HTTP\// {print $2; exit}'; }
+profiles() { sed -i.bak "s/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=$1/" .env; }
+printf '%s\n' FRP_SERVER_ADDR=previewd-smoke-frps "FRP_TOKEN='a\"\$b'" >>.env
+profiles caddy,frpc
+up
+expect "it leads to Caddy" "$(tunnel 80)" 308
 docker compose rm --stop --force caddy >/dev/null 2>&1
+profiles frpc
+if up 2>/dev/null; then fail "a tunnel without a port looks fine"; fi
+grep -q "FRP_REMOTE_PORT: is missing" <<<"$(docker compose logs frpc)" || fail "a missing port is not explained"
+echo "FRP_REMOTE_PORT=18080" >>.env
+up
+expect "without Caddy it leads to previewd" "$(tunnel 18080)" 401
+docker compose rm --stop --force frpc >/dev/null 2>&1
 sed -i.bak /^COMPOSE_PROFILES=/d .env
 up
-expect "Caddy can be removed again" "$(services)" "guard previewd"
+expect "Caddy and the tunnel can be removed again" "$(services)" "guard previewd"
 echo PASS
