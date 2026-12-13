@@ -59,10 +59,14 @@ call() { # METHOD QUERY [CURL OPTIONS]
 }
 expect "a wrong token is refused" "$(token=wrong call GET "")" "previewd: wrong token"
 expect "there is no preview yet" "$(call GET "")" '{"status":"none"}'
+visit() { curl -sS -m 10 -o /dev/null -w '%{http_code} %{content_type}' "http://$listen$1"; } # PATH, without the token
+expect "the console is there" "$(visit /)" "200 text/html; charset=utf-8"
+expect "its scripts are there" "$(visit /console/app.js)" "200 text/javascript; charset=utf-8"
+expect "it shows nothing without the token" "$(visit /api/overview)" "401 text/plain; charset=utf-8"
 from_previews() { # URL
   docker run --rm --network previewd alpine:3 wget -T 5 -q -O- "$1" 2>&1 || true
 }
-grep -q "404 Not Found" <<<"$(from_previews http://previewd:8080/)" || fail "previewd and the previews share no network"
+grep -q "404 Not Found" <<<"$(from_previews http://previewd:8080/nothing)" || fail "previewd and the previews share no network"
 echo "ok: previews and previewd share a network"
 out="$(docker run --rm alpine:3 wget -T 5 -q -O- http://169.254.169.254/ 2>&1 || true)"
 grep -q refused <<<"$out" || fail "metadata address is not blocked by the guard: $out"

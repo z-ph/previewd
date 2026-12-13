@@ -22,15 +22,31 @@ type Store interface {
 	ByHost(ctx context.Context, host string) (spec.Preview, error)
 }
 
+// App is what the server makes available to clients (implemented by
+// reconcile.Reconciler).
+type App interface {
+	Deployer
+	Viewer
+}
+
+// Info is what the console shows about previewd itself.
+type Info struct {
+	Version     string
+	Domain      string
+	MaxPreviews int
+	// Disk returns the free bytes of the disk that previews are on. May be nil.
+	Disk func() (uint64, error)
+}
+
 // New forwards requests for the host of a preview to that preview. On any
-// other host it returns the API, GET /healthz and GET /caddy-ask.
+// other host it returns the console, the API, GET /healthz and GET /caddy-ask.
 //
 // /caddy-ask is for a Caddy that gets certificates on demand: it answers 200
 // only for hosts of existing previews. Anybody may ask, because visiting the
 // host tells the same.
-func New(token string, st Store, d Deployer, log *slog.Logger) http.Handler {
+func New(token string, st Store, app App, info Info, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api(token, d, log))
+	mux.Handle("/api/", api(token, app, info, log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /caddy-ask", func(w http.ResponseWriter, r *http.Request) {
 		_, err := st.ByHost(r.Context(), r.URL.Query().Get("domain"))
@@ -41,10 +57,12 @@ func New(token string, st Store, d Deployer, log *slog.Logger) http.Handler {
 			fail(w, r, log, err)
 		}
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	nothing := func(w http.ResponseWriter, r *http.Request) {
 		// Names the host: a proxy that does not pass it on is easy to miss.
 		http.Error(w, fmt.Sprintf("previewd: nothing here. There is no preview with the host %q.", r.Host), http.StatusNotFound)
-	})
+	}
+	console(mux, nothing)
+	mux.HandleFunc("/", nothing)
 	return previews(st, mux, log)
 }
 

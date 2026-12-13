@@ -101,6 +101,31 @@ func (b *Backend) Status(_ context.Context, ref spec.PRRef) (backend.Status, err
 	return backend.Status{Services: []backend.ServiceState{{Service: "app", State: "running"}}}, nil
 }
 
+// Inspect implements backend.Backend: every preview has the running service
+// "app" on port 80.
+func (b *Backend) Inspect(_ context.Context, refs []spec.PRRef) (map[spec.PRRef]backend.Detail, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.StatusErr != nil {
+		return nil, b.StatusErr
+	}
+	out := map[spec.PRRef]backend.Detail{}
+	for _, ref := range refs {
+		if _, ok := b.previews[ref]; ok {
+			out[ref] = backend.Detail{
+				Expose:   spec.Endpoint{Service: "app", Port: 80},
+				Services: []backend.Service{{ServiceState: backend.ServiceState{Service: "app", State: "running"}}},
+			}
+		}
+	}
+	return out, nil
+}
+
+// Usage implements backend.Backend.
+func (b *Backend) Usage(context.Context, spec.PRRef, string) (backend.Usage, error) {
+	return backend.Usage{CPU: "1.00%", Memory: "10MiB / 1GiB"}, nil
+}
+
 // Get returns a copy of the preview for ref.
 func (b *Backend) Get(ref spec.PRRef) (Preview, bool) {
 	b.mu.Lock()

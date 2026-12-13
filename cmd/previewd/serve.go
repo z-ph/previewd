@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/z-ph/previewd/internal/backend/compose"
@@ -58,7 +59,9 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 	}
 
 	failed := make(chan error, 1)
-	stopServing, err := listen(c.listen, server.New(c.token, st, rec, log), failed)
+	stopServing, err := listen(c.listen, server.New(c.token, st, rec, server.Info{
+		Version: version, Domain: c.domain, MaxPreviews: c.maxPreviews, Disk: func() (uint64, error) { return freeDisk(c.dataDir) },
+	}, log), failed)
 	if err != nil {
 		return err
 	}
@@ -79,6 +82,16 @@ func serve(ctx context.Context, c config, args []string, _, stderr io.Writer) er
 	stopWork()
 	<-done
 	return err
+}
+
+// freeDisk returns the free bytes of the disk that dir is on. The volume of
+// previewd is where Docker keeps everything else, too.
+func freeDisk(dir string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
 }
 
 // listen serves handler on addr in the background. Serving errors go to

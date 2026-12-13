@@ -177,7 +177,11 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 		return "", err
 	}
 	modelPath := filepath.Join(state, modelFile)
-	if err := os.WriteFile(modelPath, final, 0o600); err != nil {
+	// Not in place: Inspect may be reading the old one.
+	if err := os.WriteFile(modelPath+".new", final, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(modelPath+".new", modelPath); err != nil {
 		return "", err
 	}
 
@@ -304,6 +308,9 @@ func (b *Backend) Logs(ctx context.Context, ref spec.PRRef, opts backend.LogsOpt
 	if opts.Follow {
 		args = append(args, "--follow")
 	}
+	if opts.Bare {
+		args = append(args, "--no-log-prefix")
+	}
 	if opts.Service != "" {
 		args = append(args, "--", opts.Service)
 	}
@@ -325,18 +332,17 @@ func (b *Backend) Status(ctx context.Context, ref spec.PRRef) (backend.Status, e
 	if err := b.run(ctx, dir, out, false, append(args, "ps", "--all", "--format", "json")...); err != nil {
 		return backend.Status{}, err
 	}
-	return parsePS(out.Bytes(), oneShots(filepath.Join(b.stateDir(ref), modelFile)))
+	// Without the file, not deployed by this previewd, nothing is known to be
+	// one-shot.
+	modelJSON, _ := os.ReadFile(filepath.Join(b.stateDir(ref), modelFile))
+	return parsePS(out.Bytes(), oneShots(modelJSON))
 }
 
 // oneShots returns the services of the generated model that another service
 // waits for with service_completed_successfully. They are the only ones that
 // may exit: `up --wait` fails when any other service does.
-func oneShots(modelPath string) map[string]bool {
+func oneShots(modelJSON []byte) map[string]bool {
 	out := map[string]bool{}
-	data, err := os.ReadFile(modelPath)
-	if err != nil {
-		return out // not deployed by this previewd: nothing is known to be one-shot
-	}
 	var m struct {
 		Services map[string]struct {
 			DependsOn map[string]struct {
@@ -344,7 +350,7 @@ func oneShots(modelPath string) map[string]bool {
 			} `json:"depends_on"`
 		} `json:"services"`
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := json.Unmarshal(modelJSON, &m); err != nil {
 		return out
 	}
 	for _, svc := range m.Services {

@@ -42,7 +42,9 @@ type stateJSON struct {
 // api serves /api/previews/{owner}/{repo}/{number} to clients that have the
 // token: PUT with ?sha=<commit> and a gzipped tarball with one top-level
 // directory deploys it, DELETE deletes the preview, GET returns its state.
-func api(token string, d Deployer, log *slog.Logger) http.Handler {
+//
+// The other paths are for the console, see view.go.
+func api(token string, d App, info Info, log *slog.Logger) http.Handler {
 	const path = "/api/previews/{owner}/{repo}/{number}"
 	state := func(w http.ResponseWriter, r *http.Request, ref spec.PRRef, status int) {
 		p, err := d.State(r.Context(), ref)
@@ -53,15 +55,11 @@ func api(token string, d Deployer, log *slog.Logger) http.Handler {
 			fail(w, r, log, err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		if err := json.NewEncoder(w).Encode(out); err != nil {
-			log.Warn("write response", "path", r.URL.Path, "err", err)
-		}
+		writeJSON(w, r, log, status, out)
 	}
 
 	mux := http.NewServeMux()
-	handle := func(method string, h func(http.ResponseWriter, *http.Request, spec.PRRef)) {
+	handle := func(method, path string, h func(http.ResponseWriter, *http.Request, spec.PRRef)) {
 		mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 			ref, err := spec.ParsePRRef(r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number"))
 			if err != nil {
@@ -71,10 +69,10 @@ func api(token string, d Deployer, log *slog.Logger) http.Handler {
 			h(w, r, ref)
 		})
 	}
-	handle(http.MethodGet, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
+	handle(http.MethodGet, path, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
 		state(w, r, ref, http.StatusOK)
 	})
-	handle(http.MethodDelete, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
+	handle(http.MethodDelete, path, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
 		if err := d.Delete(ref); err != nil {
 			refuse(w, r, log, err)
 			return
@@ -82,7 +80,7 @@ func api(token string, d Deployer, log *slog.Logger) http.Handler {
 		log.Info("delete requested", "pr", ref.String())
 		state(w, r, ref, http.StatusAccepted)
 	})
-	handle(http.MethodPut, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
+	handle(http.MethodPut, path, func(w http.ResponseWriter, r *http.Request, ref spec.PRRef) {
 		sha := r.URL.Query().Get("sha")
 		if !spec.ValidCommit(sha) {
 			http.Error(w, "sha must be a complete commit id", http.StatusBadRequest)
@@ -102,7 +100,18 @@ func api(token string, d Deployer, log *slog.Logger) http.Handler {
 		log.Info("pushed", "pr", ref.String(), "sha", sha)
 		state(w, r, ref, http.StatusAccepted)
 	})
+	mux.HandleFunc("GET /api/overview", overview(d, info, log))
+	handle(http.MethodGet, path+"/services/{service}/logs", logs(d, log))
+	handle(http.MethodGet, path+"/services/{service}/usage", usage(d, log))
 	return authorized(token, mux, log)
+}
+
+func writeJSON(w http.ResponseWriter, r *http.Request, log *slog.Logger, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Warn("write response", "path", r.URL.Path, "err", err)
+	}
 }
 
 // authorized passes on requests that carry the token.
