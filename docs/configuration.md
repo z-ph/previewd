@@ -27,10 +27,20 @@ For machines without a reverse proxy:
 
 | Variable | Default | Meaning |
 | -------- | ------- | ------- |
-| `COMPOSE_PROFILES` | | `caddy` also runs a Caddy that owns ports 80 and 443 and gets the certificates. |
+| `COMPOSE_PROFILES` | | `caddy` also runs a Caddy that owns ports 80 and 443 and gets the certificates. Separate several profiles with commas. |
 | `ACME_EMAIL` | | Your email address for the certificate authorities, Let's Encrypt and ZeroSSL. Recommended. |
 | `SERVER_HOST` | `previewd.<domain>` | Host that repositories connect to, if you want another one. |
 | `HTTP_PORT`, `HTTPS_PORT` | `80`, `443` | Ports on the machine. Certificate authorities and browsers expect the defaults, so change them only [behind a tunnel](tunnel.md). |
+
+For machines [without a public address](tunnel.md):
+
+| Variable | Default | Meaning |
+| -------- | ------- | ------- |
+| `COMPOSE_PROFILES` | | `frpc` also runs an frp client. With `caddy,frpc`, the tunnel leads to Caddy. |
+| `FRP_SERVER_ADDR` | | Address of the frp server. |
+| `FRP_SERVER_PORT` | `7000` | `bindPort` of the frp server. |
+| `FRP_TOKEN` | | `auth.token` of the frp server. |
+| `FRP_REMOTE_PORT` | | Port on the frp server that leads to previewd. Not used with `caddy,frpc`: there it is 80 and 443. |
 
 `docker-compose.yml` sets `PREVIEWD_DATA_DIR`, `PREVIEWD_NETWORK` and
 `PREVIEWD_LISTEN`. They matter only if you run

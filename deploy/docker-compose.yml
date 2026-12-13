@@ -95,6 +95,69 @@ services:
       start_period: 30s
       start_interval: 1s
 
+  # Only with COMPOSE_PROFILES=frpc in .env: for machines without a public
+  # address. With COMPOSE_PROFILES=caddy,frpc the tunnel leads to Caddy.
+  frpc:
+    <<: *service
+    profiles: [frpc]
+    image: ghcr.io/fatedier/frpc:v0.72.1
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        : "$${FRP_SERVER_ADDR:?is missing in .env}"
+        case "$$COMPOSE_PROFILES" in
+          *caddy*) proxies="$$TO_CADDY" ;;
+          *) : "$${FRP_REMOTE_PORT:?is missing in .env}"; proxies="$$TO_PREVIEWD" ;;
+        esac
+        printf '%s\n' "$$COMMON" "$$proxies" >/etc/frpc.toml
+        exec frpc -c /etc/frpc.toml
+    environment:
+      COMPOSE_PROFILES:
+      FRP_SERVER_ADDR:
+      FRP_SERVER_PORT: ${FRP_SERVER_PORT:-7000}
+      FRP_TOKEN: ${FRP_TOKEN-} # a server may have none
+      FRP_REMOTE_PORT:
+      # frpc fills in the {{ }}.
+      COMMON: |
+        serverAddr = {{ printf "%q" .Envs.FRP_SERVER_ADDR }}
+        serverPort = {{ .Envs.FRP_SERVER_PORT }}
+        auth.token = {{ printf "%q" .Envs.FRP_TOKEN }}
+        loginFailExit = false
+        webServer.port = 7400 # on 127.0.0.1, for the health check
+        log.level = "warn" # below that, every health check is logged
+        log.disablePrintColor = true
+      TO_PREVIEWD: |
+        [[proxies]]
+        name = "previewd"
+        type = "tcp"
+        localIP = "previewd"
+        localPort = 8080
+        remotePort = {{ .Envs.FRP_REMOTE_PORT }}
+      TO_CADDY: |
+        [[proxies]]
+        name = "previewd-http"
+        type = "tcp"
+        localIP = "caddy"
+        localPort = 80
+        remotePort = 80
+        [[proxies]]
+        name = "previewd-https"
+        type = "tcp"
+        localIP = "caddy"
+        localPort = 443
+        remotePort = 443
+    networks: [front]
+    healthcheck:
+      # Every proxy has to run, not only frpc.
+      test:
+        - CMD-SHELL
+        - >-
+          status="$$(frpc status -c /etc/frpc.toml)" &&
+          [ "$$(echo "$$status" | grep -Ec '^previewd[^ ]* +running ')" = "$$(grep -c remotePort /etc/frpc.toml)" ]
+      interval: 10s
+      start_period: 30s
+      start_interval: 1s
+
 networks:
   # previewd and the reverse proxy, if that runs in a container.
   front:

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of deploy/docker-compose.yml: builds the image, installs it as
 # docs/install.md says, checks what is reachable, and removes everything again.
-# Needs Docker and free ports 8080, 80 and 443 (or HTTP_LISTEN, HTTP_PORT and
-# HTTPS_PORT). It does not run where previewd is installed.
+# Needs Docker and free ports 18443, 8080, 80 and 443 (instead of the last three:
+# HTTP_LISTEN, HTTP_PORT and HTTPS_PORT). It does not run where previewd is installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,10 +22,11 @@ cleanup() {
   for p in $(docker ps -a --format '{{.Label "com.docker.compose.project"}}' | grep ^smoke-test- | sort -u); do
     docker compose -p "$p" down --volumes --rmi local >/dev/null 2>&1
   done
-  [ "$status" = 0 ] || docker compose --profile caddy logs --no-color --tail 40
+  [ "$status" = 0 ] || docker compose --profile caddy --profile frpc logs --no-color --tail 40
+  docker rm --force previewd-smoke-frps >/dev/null 2>&1
   docker compose stop guard >/dev/null 2>&1
   docker compose run --rm --no-deps guard remove >/dev/null 2>&1
-  docker compose --profile caddy down --volumes >/dev/null 2>&1
+  docker compose --profile caddy --profile frpc down --volumes >/dev/null 2>&1
   docker image rm "$IMAGE" >/dev/null 2>&1
   rm -rf "$work"
 }
@@ -118,8 +119,33 @@ printf '%s\n' "ACME_EMAIL=smoke@example.com" "SERVER_HOST=$host" >>.env
 up
 expect "Caddy follows a change of .env" "$(https GET "$api")" 401
 grep -q smoke@example.com <<<"$(docker compose exec -T caddy cat /etc/caddy/Caddyfile)" || fail "Caddy does not know the address"
+
+echo "== with a tunnel"
+cat >frps.toml <<'EOF'
+bindPort = 7000
+auth.token = "a\"$b"
+EOF
+docker run --detach --name previewd-smoke-frps --network previewd-front --publish 127.0.0.1:18443:443 --volume "$work/frps.toml:/frps.toml:ro" \
+  ghcr.io/fatedier/frps:v0.72.1 -c /frps.toml >/dev/null
+tunnel() { docker exec previewd-smoke-frps wget -T 5 -S -q -O /dev/null "http://127.0.0.1:$1$api" 2>&1 | awk '/HTTP\// {print $2; exit}'; }
+profiles() { sed -i.bak "s/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=$1/" .env; }
+echo FRP_SERVER_ADDR=previewd-smoke-frps >>.env
+profiles caddy,frpc
+if up 2>/dev/null; then fail "a tunnel without its token looks fine"; fi
+grep -q "token in login doesn't match" <<<"$(docker compose logs frpc)" || fail "a refused token is not explained"
+echo "ok: a tunnel that does not connect is reported"
+echo "FRP_TOKEN='a\"\$b'" >>.env
+up
+expect "it leads to Caddy" "$(tunnel 80) $(port=18443 https GET "$api")" "308 401"
 docker compose rm --stop --force caddy >/dev/null 2>&1
+profiles frpc
+if up 2>/dev/null; then fail "a tunnel without a port looks fine"; fi
+grep -q "FRP_REMOTE_PORT: is missing" <<<"$(docker compose logs frpc)" || fail "a missing port is not explained"
+echo "FRP_REMOTE_PORT=18080" >>.env
+up
+expect "without Caddy it leads to previewd" "$(tunnel 18080)" 401
+docker compose rm --stop --force frpc >/dev/null 2>&1
 sed -i.bak /^COMPOSE_PROFILES=/d .env
 up
-expect "Caddy can be removed again" "$(services)" "guard previewd"
+expect "Caddy and the tunnel can be removed again" "$(services)" "guard previewd"
 echo PASS
