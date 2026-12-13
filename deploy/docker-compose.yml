@@ -24,8 +24,6 @@ services:
       PREVIEWD_DATA_DIR: /var/lib/previewd
       PREVIEWD_NETWORK: previewd
       PREVIEWD_LISTEN: ":8080"
-      # Previews share a network with this container, so keep it on loopback.
-      PREVIEWD_INTERNAL_LISTEN: "127.0.0.1:8081"
     ports:
       - "${HTTP_LISTEN:-127.0.0.1:8080}:8080"
     volumes:
@@ -45,7 +43,7 @@ services:
     image: caddy:2.11-alpine
     environment:
       ACME_EMAIL: ${ACME_EMAIL:-}
-      WEBHOOK_HOST: ${WEBHOOK_HOST:-}
+      SERVER_HOST: ${SERVER_HOST:-}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"

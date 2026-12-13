@@ -31,11 +31,7 @@ ask() { # NAME QUESTION [DEFAULT]
   [ -n "$(setting "$1")" ] && return
   local value="${!1:-}"
   if [ -z "$value" ] && [ -t 0 ]; then
-    if [ "$1" = PREVIEWD_GITHUB_TOKEN ]; then
-      read -rsp "$2: " value && echo
-    else
-      read -rp "$2${3:+ [$3]}: " value
-    fi
+    read -rp "$2${3:+ [$3]}: " value
   fi
   value="${value:-${3:-}}"
   [ -n "$value" ] || die "$1 is required: put it in deploy/.env or in the environment"
@@ -44,11 +40,9 @@ ask() { # NAME QUESTION [DEFAULT]
 
 ask PREVIEWD_DOMAIN "Domain for previews, e.g. preview.example.com"
 domain="$(setting PREVIEWD_DOMAIN)"
-ask PREVIEWD_REPOS "GitHub repositories, comma-separated owner/name"
-ask PREVIEWD_GITHUB_TOKEN "GitHub token (Contents read, Issues and Pull requests read/write)"
-ask WEBHOOK_HOST "Host that receives GitHub webhooks" "previewd.$domain"
-[ -n "$(setting PREVIEWD_WEBHOOK_SECRET)" ] ||
-  save PREVIEWD_WEBHOOK_SECRET "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+ask SERVER_HOST "Host that repositories connect to" "previewd.$domain"
+[ -n "$(setting PREVIEWD_TOKEN)" ] ||
+  save PREVIEWD_TOKEN "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
 # Compose reads COMPOSE_PROFILES from .env. An address for certificates without
 # it is from a version that always installed Caddy.
@@ -76,26 +70,26 @@ if [ -n "$caddy" ]; then
 fi
 
 listen="${HTTP_LISTEN:-$(setting HTTP_LISTEN)}"
-webhook="https://$(setting WEBHOOK_HOST)/webhook"
+server="https://$(setting SERVER_HOST)"
 echo
-echo "previewd $VERSION is running. Checking $webhook${caddy:+ (the first certificate can take two minutes)} ..."
-# An unsigned request must be refused by previewd itself.
-status=000
+echo "previewd $VERSION is running. Checking $server${caddy:+ (the first certificate can take two minutes)} ..."
+reached=
 wait=1
 [ -z "$caddy" ] || wait=120
 deadline=$((SECONDS + ${CHECK_SECONDS:-$wait}))
-command -v curl >/dev/null || { warn "curl is not installed, skipping the check."; deadline=0 status=skipped; }
+command -v curl >/dev/null || { warn "curl is not installed, skipping the check."; deadline=0 reached=unknown; }
 while [ "$SECONDS" -lt "$deadline" ]; do
-  status="$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST "$webhook" || true)"
-  [ "$status" = 401 ] && break
+  # Only previewd itself refuses a request without a token in these words.
+  answer="$(curl -s -m 10 "$server/api/previews/check/check/1" || true)"
+  [ "$answer" != "previewd: wrong token" ] || { reached=yes; break; }
   sleep 5
 done
-if [ "$status" = 401 ]; then
+if [ "$reached" = yes ]; then
   echo "It is reachable and has a valid certificate."
-elif [ "$status" != skipped ]; then
-  warn "no answer from previewd there (HTTP $status)."
+elif [ -z "$reached" ]; then
+  warn "no answer from previewd there."
   if [ -n "$caddy" ]; then
-    warn "Check that $(setting WEBHOOK_HOST) and *.$domain point to this machine and that ports 80 and 443"
+    warn "Check that $(setting SERVER_HOST) and *.$domain point to this machine and that ports 80 and 443"
     warn "are open. Certificate errors are in: docker compose -f deploy/docker-compose.yml logs caddy"
   else
     warn "Let your reverse proxy send https://*.$domain to http://${listen:-127.0.0.1:8080}"
@@ -105,12 +99,7 @@ fi
 
 cat <<EOF
 
-Add a webhook to each repository (Settings > Webhooks > Add webhook):
-  Payload URL   $webhook
-  Content type  application/json
-  Secret        PREVIEWD_WEBHOOK_SECRET in $PWD/.env
-  Events        Pull requests, Issue comments
-
-Then add .preview/compose.yml to the repository and label a pull request
-"$(setting PREVIEWD_LABEL | grep . || echo preview)". See docs/repository.md.
+To connect a repository, follow docs/repository.md with these values:
+  server                  $server
+  secret PREVIEWD_TOKEN   PREVIEWD_TOKEN in $PWD/.env
 EOF

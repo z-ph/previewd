@@ -5,19 +5,22 @@ Read this before changing code. It applies to humans and AI agents alike.
 ## Dependency direction
 
 ```
-spec  <-  store / github / backend/*  <-  reconcile  <-  server  <-  cmd
+spec  <-  store / source / backend/*  <-  reconcile  <-  server  <-  cmd
 ```
 
-- `internal/spec` is the bottom layer: core types (Preview, Event, Endpoint) and
+- `internal/spec` is the bottom layer: core types (Preview, PRRef, Endpoint) and
   `.preview/compose.yml` parsing. It imports the standard library and the YAML
   parser only (strict allowlist).
-- Adapters (`store`, `github`, `backend/...`) import `spec` only. A backend
+- Adapters (`store`, `source`, `backend/...`) import `spec` only. A backend
   implementation may also import `internal/backend` (its interface). Adapters never import each other, `cmd`, or
   the `fake` implementations.
 - `reconcile` orchestrates adapters through their interfaces. It never imports
   `server` or `cmd`.
 - `server` is HTTP only. `cmd/previewd` is the only place that wires concrete
   implementations together.
+- `action/` is the client. It shares nothing with the server but the API in
+  `internal/server/api.go`. Everything about GitHub (labels, forks, approvals, the
+  comment) belongs there: the server must work for any client that has the token.
 - These rules are enforced by depguard in `.golangci.yml`. If a rule blocks you, the
   design is wrong, not the rule: move the type down or add an interface.
 
@@ -42,11 +45,12 @@ Few and stable. Current choices:
 
 - SQLite: `modernc.org/sqlite` (pure Go). The binary must build with
   `CGO_ENABLED=0`.
-- GitHub: `github.com/google/go-github`.
 - YAML: `go.yaml.in/yaml/v3` (the YAML org's successor to the archived
   `gopkg.in/yaml.v3`), for reading `.preview/compose.yml`.
 - Compose: shell out to the `docker compose` CLI; do not import compose-go unless
   parsing truly needs it.
+- The action: what Node.js brings. It runs from the repository as it is, without a
+  build step.
 
 Ask before adding anything else.
 
@@ -61,7 +65,8 @@ Ask before adding anything else.
 - `test/deploy.sh` runs the installer for real and checks what it exposes. CI
   runs it; locally it needs free ports and no installed previewd.
 - Before pushing: `go vet ./...`, `golangci-lint run`, `go test ./...`,
-  `CGO_ENABLED=0 go build ./cmd/previewd`.
+  `CGO_ENABLED=0 go build ./cmd/previewd`,
+  `node --test 'action/test/*.mjs'`.
 
 ## Workflow
 
@@ -87,18 +92,22 @@ or previewd's secrets:
   and containers lose `NET_RAW`, with which they could claim addresses.
 - Requests to previews have no time limit but a limit per preview
   (`server.maxRequests`), so that one cannot use up previewd's connections.
-- `github` verifies webhook signatures before parsing, and extracts source
-  archives through `os.Root` with entry and size limits. Only directories,
-  regular files and symlinks that stay inside the checkout are accepted.
-- Code from a fork runs only with `AllowForks`, and only a commit that somebody
-  with write access named in an approving comment. The comment must be the
-  command alone (previewd's own comments quote it) with the complete commit id
-  (short ones can be forged). The label approves nothing.
-- `server.Public` is open to the internet and to previews. `server.Internal`
-  lists private repositories: it stays on the loopback address.
+- `source` extracts archives through `os.Root` with entry and size limits. Only
+  directories, regular files and symlinks that stay inside the checkout are
+  accepted.
+- The HTTP port is open to the internet and to previews. Everything under `/api/`
+  needs the token. It gives access to the previews of all repositories.
+- The action runs with the token and with write access to the pull request, in
+  `pull_request_target`. It must never run or check out code of the pull request.
+- Code from a fork is pushed only with `allow-forks`, and only a commit that
+  somebody with write access named in an approving comment. The comment must be
+  the command alone (the action's own comments quote it) with the complete commit
+  id (short ones can be forged). The label approves nothing, and an approval is
+  used once: a run that started before it was withdrawn must not repeat it.
 - `deploy/`: the `guard` service keeps containers away from cloud metadata
   addresses.
-- Build output shown on pull requests goes through `codeBlock` and `redact`.
-  Errors about the host (`stepError.internal`) stay in the log.
-- Archive links are pre-signed: never put one in an error or a log, and never
-  send the API token to the download host.
+- Build output goes through `redact` before it leaves the server, and through
+  `codeBlock` before it is shown on a pull request. Errors about the host
+  (`stepError.internal`) stay in the log.
+- Links to GitHub's archives can be pre-signed: never put an address in an error
+  or a log.

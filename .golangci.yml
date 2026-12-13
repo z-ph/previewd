@@ -12,7 +12,7 @@ linters:
     - unconvert
   settings:
     # Dependency direction (see AGENTS.md):
-    #   spec <- store / github / backend/* <- reconcile <- server <- cmd
+    #   spec <- store / source / backend/* <- reconcile <- server <- cmd
     depguard:
       rules:
         spec:
@@ -25,13 +25,13 @@ linters:
         store:
           files: ["**/internal/store/**"]
           deny:
-            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/source, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
             - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }
-        github:
-          files: ["**/internal/github/**"]
+        source:
+          files: ["**/internal/source/**"]
           deny:
             - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/backend, desc: "adapters must not depend on each other" }
@@ -42,7 +42,7 @@ linters:
           files: ["**/internal/backend/**"]
           deny:
             - { pkg: github.com/z-ph/previewd/internal/store, desc: "adapters must not depend on each other" }
-            - { pkg: github.com/z-ph/previewd/internal/github, desc: "adapters must not depend on each other" }
+            - { pkg: github.com/z-ph/previewd/internal/source, desc: "adapters must not depend on each other" }
             - { pkg: github.com/z-ph/previewd/internal/reconcile, desc: "adapters must not depend on orchestration" }
             - { pkg: github.com/z-ph/previewd/internal/server, desc: "adapters must not depend on server" }
             - { pkg: github.com/z-ph/previewd/cmd, desc: "adapters must not depend on cmd" }

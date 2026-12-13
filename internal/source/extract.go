@@ -1,4 +1,4 @@
-package github
+package source
 
 import (
 	"archive/tar"
@@ -13,21 +13,20 @@ import (
 	"strings"
 )
 
-// ErrRejected marks an archive previewd refuses to extract. Unlike a broken
-// download, trying the same commit again gives the same result.
+// ErrRejected marks an archive previewd refuses to extract.
 var ErrRejected = errors.New("source archive rejected")
 
 func rejectf(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrRejected}, args...)...)
 }
 
-// ExtractLimits bound what a source archive may contain.
-type ExtractLimits struct {
+// Limits bound what a source archive may contain.
+type Limits struct {
 	MaxFiles int   // entries of any kind; default 100000
 	MaxBytes int64 // total size of regular files; default 2 GiB
 }
 
-func (l ExtractLimits) withDefaults() ExtractLimits {
+func (l Limits) withDefaults() Limits {
 	if l.MaxFiles <= 0 {
 		l.MaxFiles = 100_000
 	}
@@ -37,7 +36,7 @@ func (l ExtractLimits) withDefaults() ExtractLimits {
 	return l
 }
 
-// ExtractTarGz extracts a GitHub source tarball into dest, which must not
+// extractTarGz extracts a source tarball into dest, which must not
 // exist yet. The archive's single top-level directory is stripped. The
 // archive is untrusted:
 //   - every write goes through an os.Root on dest, so neither "../" names nor
@@ -46,7 +45,7 @@ func (l ExtractLimits) withDefaults() ExtractLimits {
 //     inside the tree are accepted; hard links, devices and FIFOs fail;
 //   - entry count, total size and the decompressed stream are bounded;
 //   - permissions are normalised to 0644/0755 (no setuid, no world-write).
-func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
+func extractTarGz(r io.Reader, dest string, limits Limits) error {
 	limits = limits.withDefaults()
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -80,7 +79,7 @@ func ExtractTarGz(r io.Reader, dest string, limits ExtractLimits) error {
 			return rejectf("more than %d entries", limits.MaxFiles)
 		}
 		if h.Typeflag == tar.TypeXGlobalHeader {
-			continue // GitHub's pax header carrying the commit id
+			continue // git's pax header carrying the commit id
 		}
 		name, err := entryName(h.Name)
 		if err != nil {

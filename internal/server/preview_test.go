@@ -15,7 +15,7 @@ import (
 	"github.com/z-ph/previewd/internal/spec"
 )
 
-// front starts previewd's public server with short webhook deadlines, for a
+// front starts previewd's public server with short deadlines, for a
 // preview at pr-7.example.com that app serves.
 func front(t *testing.T, app http.Handler) *httptest.Server {
 	t.Helper()
@@ -73,7 +73,7 @@ func TestForward(t *testing.T) {
 	}
 }
 
-func TestForwardOutlivesWebhookDeadlines(t *testing.T) {
+func TestForwardOutlivesDeadlines(t *testing.T) {
 	srv := front(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

@@ -88,6 +88,12 @@ var migrations = []string{
 	ALTER TABLE previews ADD COLUMN initialized INTEGER NOT NULL DEFAULT 0;`,
 	`ALTER TABLE previews ADD COLUMN upstream TEXT NOT NULL DEFAULT '';
 	ALTER TABLE previews ADD COLUMN retry INTEGER NOT NULL DEFAULT 0;`,
+	`DELETE FROM previews WHERE status = 'blocked';
+	ALTER TABLE previews DROP COLUMN comment_id;
+	ALTER TABLE previews DROP COLUMN approved_sha;
+	ALTER TABLE previews DROP COLUMN retry;
+	ALTER TABLE previews ADD COLUMN pushed_at INTEGER NOT NULL DEFAULT 0;
+	UPDATE previews SET pushed_at = updated_at;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -116,22 +122,23 @@ func (s *Store) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-const columns = `owner, repo, number, head_sha, status, host, url, error, comment_id, approved_sha, initialized, upstream, retry, created_at, updated_at`
+const columns = `owner, repo, number, head_sha, status, host, url, error, initialized, upstream, pushed_at, created_at, updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scan(row scanner) (spec.Preview, error) {
 	var (
-		p                spec.Preview
-		status           string
-		created, updated int64
+		p                        spec.Preview
+		status                   string
+		pushed, created, updated int64
 	)
 	err := row.Scan(&p.Ref.Repo.Owner, &p.Ref.Repo.Name, &p.Ref.Number, &p.HeadSHA, &status,
-		&p.Host, &p.URL, &p.Error, &p.CommentID, &p.ApprovedSHA, &p.Initialized, &p.Upstream, &p.Retry, &created, &updated)
+		&p.Host, &p.URL, &p.Error, &p.Initialized, &p.Upstream, &pushed, &created, &updated)
 	if err != nil {
 		return spec.Preview{}, err
 	}
 	p.Status = spec.Status(status)
+	p.PushedAt = time.UnixMilli(pushed).UTC()
 	p.CreatedAt = time.UnixMilli(created).UTC()
 	p.UpdatedAt = time.UnixMilli(updated).UTC()
 	return p, nil
@@ -162,16 +169,15 @@ func (s *Store) Put(ctx context.Context, p spec.Preview) (spec.Preview, error) {
 	p.Host = spec.NormalizeHost(p.Host)
 	now := s.now().UTC().Truncate(time.Millisecond)
 	row := s.db.QueryRowContext(ctx, `
-		INSERT INTO previews (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO previews (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (owner, repo, number) DO UPDATE SET
 			head_sha = excluded.head_sha, status = excluded.status, host = excluded.host,
-			url = excluded.url, error = excluded.error, comment_id = excluded.comment_id,
-			approved_sha = excluded.approved_sha, initialized = excluded.initialized,
-			upstream = excluded.upstream, retry = excluded.retry,
+			url = excluded.url, error = excluded.error, initialized = excluded.initialized,
+			upstream = excluded.upstream, pushed_at = excluded.pushed_at,
 			updated_at = excluded.updated_at
 		RETURNING `+columns,
 		p.Ref.Repo.Owner, p.Ref.Repo.Name, p.Ref.Number, p.HeadSHA, string(p.Status),
-		p.Host, p.URL, p.Error, p.CommentID, p.ApprovedSHA, p.Initialized, p.Upstream, p.Retry, now.UnixMilli(), now.UnixMilli())
+		p.Host, p.URL, p.Error, p.Initialized, p.Upstream, p.PushedAt.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	stored, err := scan(row)
 	if err != nil {
 		return spec.Preview{}, fmt.Errorf("put %v: %w", p.Ref, err)

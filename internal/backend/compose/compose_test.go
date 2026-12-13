@@ -511,7 +511,7 @@ func TestStatusOneShot(t *testing.T) {
 }
 
 func TestFilterEnv(t *testing.T) {
-	in := []string{"PATH=/bin", "GITHUB_TOKEN=secret", "DOCKER_HOST=tcp://x", "HOME=/root", "PREVIEWD_WEBHOOK_SECRET=s", "EMPTY"}
+	in := []string{"PATH=/bin", "GITHUB_TOKEN=secret", "DOCKER_HOST=tcp://x", "HOME=/root", "PREVIEWD_TOKEN=s", "EMPTY"}
 	got := FilterEnv(in)
 	if want := []string{"PATH=/bin", "DOCKER_HOST=tcp://x", "HOME=/root"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("FilterEnv = %q", got)

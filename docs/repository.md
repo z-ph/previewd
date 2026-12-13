@@ -1,24 +1,57 @@
 # Connect a repository
 
-## 1. Add the webhook
+You need the address of a previewd server and its token, `PREVIEWD_TOKEN` in
+`deploy/.env` on that machine. The server needs no change.
 
-In the repository, open *Settings > Webhooks > Add webhook*:
+## 1. Save the token
 
-| Field        | Value |
-| ------------ | ----- |
-| Payload URL  | `https://<WEBHOOK_HOST>/webhook`, as printed by the installer |
-| Content type | `application/json` |
-| Secret       | `PREVIEWD_WEBHOOK_SECRET` from `deploy/.env` |
-| Events       | *Let me select individual events*, then *Pull requests* and *Issue comments* |
+In the repository, open *Settings > Secrets and variables > Actions* and add a
+secret named `PREVIEWD_TOKEN`. For several repositories of an organization, use
+one organization secret.
 
-The repository must be listed in `PREVIEWD_REPOS`. Comments are only needed to
-approve [pull requests from forks](#pull-requests-from-forks).
+Everybody who can push a branch to the repository can get hold of the token, as
+with any secret of a workflow. It is valid for all previews on that server, also
+those of other repositories. People who do not trust each other need separate
+servers.
 
-## 2. Create the label
+## 2. Add the workflow
 
-Create a label named `preview` (or the value of `PREVIEWD_LABEL`). Adding it to
-a pull request deploys the preview. Removing it, or closing or merging the pull
-request, deletes the preview.
+`.github/workflows/preview.yml`, on the default branch:
+
+```yaml
+name: preview
+on:
+  pull_request_target:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  preview:
+    if: contains(github.event.pull_request.labels.*.name, 'preview') || github.event.label.name == 'preview'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: z-ph/previewd@v1
+        with:
+          server: https://previewd.preview.example.com
+          token: ${{ secrets.PREVIEWD_TOKEN }}
+```
+
+Create the label `preview`. Adding it to a pull request deploys the preview.
+Removing it, or closing or merging the pull request, deletes the preview.
+
+| Input | Default | Meaning |
+| ----- | ------- | ------- |
+| `server` | | Address of the server. Required. |
+| `token` | | `PREVIEWD_TOKEN` of the server. Required. |
+| `label` | `preview` | Another label. Change it in the `if` line too. |
+| `allow-forks` | `false` | See [Pull requests from forks](#pull-requests-from-forks). |
+
+`pull_request_target` runs the workflow of the default branch, so it works once
+this file is merged there. With the event `pull_request`, GitHub would not start
+it for pull requests with conflicts, nor tell it when one from a fork is closed.
+The job has your token: do not add steps that check out or run code of the pull
+request. The action itself only passes the sources on.
 
 ## 3. Add `.preview/compose.yml`
 
@@ -54,7 +87,7 @@ x-preview:
 - `init` runs once inside a running service, after the first successful start.
   Use it to seed a database. A string runs with `sh -c`, a list as it is.
 
-previewd reads the file from the pull request's branch, so a pull request can
+The file comes from the pull request's branch, so a pull request can
 change its own preview. Check the file before you push:
 
 ```sh
@@ -65,28 +98,47 @@ docker compose -f .preview/compose.yml up --build
 
 ## Pull requests from forks
 
-Anyone can open a pull request from a fork, and its code would run on your
-machine. With `PREVIEWD_ALLOW_FORKS=false`, the default, previewd never deploys
-them. With `true`, it deploys only commits that a maintainer approved. This
-needs the webhook event *Issue comments*, and the account that owns
-`PREVIEWD_GITHUB_TOKEN` needs write access to the repository: GitHub tells only
-such accounts who may approve.
+Anyone can open a pull request from a fork, and its code would run on the
+server. By default, the action does not deploy them. To deploy commits that a
+maintainer approved, add three things to the workflow:
 
-1. Add the label. previewd comments that the newest commit is not approved.
+```yaml
+on:
+  pull_request_target:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+  issue_comment:                                                        # 1
+    types: [created]
+# ...
+    if: >-                                                              # 2
+      contains(github.event.pull_request.labels.*.name, 'preview') || github.event.label.name == 'preview' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/preview '))
+# ...
+        with:
+          allow-forks: true                                             # 3
+```
+
+1. Add the label. A comment says that the newest commit is not approved.
 2. Review that commit, including `.preview/` and the Dockerfiles.
-3. Comment the command that previewd shows, with the complete commit id and
+3. Comment the command that is shown there, with the complete commit id and
    nothing else in the comment:
 
    ```text
    /preview 3c1f0a9b8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a
    ```
 
-previewd runs exactly that commit. When the author pushes again, the approved
+The server runs exactly that commit. When the author pushes again, the approved
 commit stays up until you approve a newer one. Compare the id with the commit
-you reviewed: previewd's comment always shows the newest.
+you reviewed: the comment always shows the newest.
 
 Only comments by people with write access to the repository count, not those of
 bots. Removing the label or closing the pull request also removes the approval.
+
+## Move to another server
+
+Change `server` in the workflow and the secret `PREVIEWD_TOKEN`. Open pull
+requests move with their next push, or when you remove and add the label again.
+They start with empty volumes. The old server deletes its previews when nobody
+has pushed to them for `PREVIEWD_EXPIRE_DAYS`.
 
 ## When is a preview ready?
 
@@ -96,10 +148,12 @@ can appear before the application answers. A service that runs once and exits,
 such as a migration, must be a dependency with the condition
 `service_completed_successfully`.
 
-If a deployment fails, the comment shows the end of the output. The previous
-version, if there is one, stays up where possible.
+If a deployment fails, the comment shows the end of the output and the job
+fails. The previous version, if there is one, stays up where possible.
 
-Volumes survive new commits and are deleted with the preview.
+Volumes survive new commits and are deleted with the preview. A preview that
+nobody pushed to for a week is deleted as well (`PREVIEWD_EXPIRE_DAYS` on the
+server). Push, or remove and add the label, to get it back.
 
 ## What the file may not use
 

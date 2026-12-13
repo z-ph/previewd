@@ -4,12 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Repo identifies a GitHub repository.
+// Repo identifies a repository.
 type Repo struct {
 	Owner string
 	Name  string
@@ -18,11 +19,14 @@ type Repo struct {
 // String returns "owner/name".
 func (r Repo) String() string { return r.Owner + "/" + r.Name }
 
+// nameRE matches what GitHub allows in names of accounts and repositories.
+var nameRE = regexp.MustCompile(`^[a-z0-9._-]{1,100}$`)
+
 // ParseRepo parses "owner/name". GitHub names are case-insensitive; the
 // result is lower-cased so that one repository has one identity.
 func ParseRepo(s string) (Repo, error) {
-	owner, name, ok := strings.Cut(strings.ToLower(s), "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+	owner, name, _ := strings.Cut(strings.ToLower(s), "/")
+	if !nameRE.MatchString(owner) || !nameRE.MatchString(name) {
 		return Repo{}, fmt.Errorf("invalid repository %q: want owner/name", s)
 	}
 	return Repo{Owner: owner, Name: name}, nil
@@ -47,6 +51,11 @@ func ParsePRRef(s string) (PRRef, error) {
 	}
 	return PRRef{Repo: r, Number: n}, nil
 }
+
+var commitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ValidCommit reports whether sha is a complete commit id.
+func ValidCommit(sha string) bool { return commitRE.MatchString(sha) }
 
 // Project returns the compose project name for the pull request:
 // "<owner>-<repo>-<hash>-pr-<n>", lower-cased and restricted to the
@@ -107,71 +116,21 @@ func sanitize(s string, sep byte, maxLen int) string {
 	return out
 }
 
-// PullRequest is a snapshot of a pull request as GitHub reports it. It is the
-// input to reconciliation: a preview should exist exactly when the pull
-// request is open and carries the preview label.
-type PullRequest struct {
-	Ref      PRRef
-	HeadSHA  string
-	HeadRepo Repo // repository the head branch lives in
-	Open     bool
-	Labels   []string
-}
-
-// FromFork reports whether the head branch lives in another repository.
-// Code from forks is untrusted until a maintainer approves it.
-func (pr PullRequest) FromFork() bool {
-	return !strings.EqualFold(pr.HeadRepo.String(), pr.Ref.Repo.String())
-}
-
-// HasLabel reports whether the pull request carries label (case-insensitive,
-// as GitHub label names are).
-func (pr PullRequest) HasLabel(label string) bool {
-	for _, l := range pr.Labels {
-		if strings.EqualFold(l, label) {
-			return true
-		}
-	}
-	return false
-}
-
-// Wanted reports whether a preview should exist for the pull request.
-func (pr PullRequest) Wanted(label string) bool { return pr.Open && pr.HasLabel(label) }
-
-// Event is a pull request webhook delivery reduced to what previewd needs.
-// Reconciliation is level-triggered: it looks at the pull request snapshot,
-// Action is kept for logging.
-type Event struct {
-	DeliveryID string
-	Action     string
-	Label      string // the label added or removed, for labeled/unlabeled
-	Sender     string // login of the account that triggered the event
-	// Approve is the full id of the commit that a comment by Sender asks to
-	// approve. Whether Sender may do that is not checked yet.
-	Approve string
-	// SenderIsUser is false for bots and GitHub Apps, whose comments must not
-	// count as a maintainer's approval. A bot that runs under an ordinary
-	// user account cannot be told apart and reads as a user.
-	SenderIsUser bool
-	PR           PullRequest
-}
-
 // Status is the lifecycle state of a preview.
 type Status string
 
 // Preview states.
 const (
-	StatusDeploying Status = "deploying" // source download, build and start in progress
+	StatusDeploying Status = "deploying" // build and start in progress
 	StatusReady     Status = "ready"     // running and served
 	StatusFailed    Status = "failed"    // last deploy failed, see Preview.Error
 	StatusDeleting  Status = "deleting"  // teardown in progress
-	StatusBlocked   Status = "blocked"   // wanted but not deployed (fork not approved, limit reached); see Preview.Error
 )
 
 // Valid reports whether s is a known status.
 func (s Status) Valid() bool {
 	switch s {
-	case StatusDeploying, StatusReady, StatusFailed, StatusDeleting, StatusBlocked:
+	case StatusDeploying, StatusReady, StatusFailed, StatusDeleting:
 		return true
 	}
 	return false
@@ -185,20 +144,16 @@ type Endpoint struct {
 
 // Preview is the actual state previewd keeps for one pull request.
 type Preview struct {
-	Ref       PRRef
-	HeadSHA   string // commit currently deployed or being deployed
-	Status    Status
-	Host      string // e.g. pr-12-app.preview.example.com
-	URL       string // e.g. https://pr-12-app.preview.example.com
-	Upstream  string // "host:port" that serves Host, empty while nothing does
-	Error     string // why it is failed or blocked, empty when healthy
-	CommentID int64  // id of previewd's comment on the pull request, 0 if none yet
-	// ApprovedSHA is the fork commit a maintainer approved; empty for same-repository pull requests.
-	ApprovedSHA string
+	Ref      PRRef
+	HeadSHA  string // commit currently deployed or being deployed
+	Status   Status
+	Host     string // e.g. pr-12-app.preview.example.com, empty while it holds no resources
+	URL      string // e.g. https://pr-12-app.preview.example.com
+	Upstream string // "host:port" that serves Host, empty while nothing does
+	Error    string // why it failed, empty when healthy
 	// Initialized is set once the init hook has run on the current volumes.
 	Initialized bool
-	// Retry allows another attempt at a commit that already failed.
-	Retry     bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	PushedAt    time.Time // when the sources of HeadSHA arrived
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }

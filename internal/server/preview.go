@@ -47,7 +47,7 @@ func (l *limiter) release(host string) {
 // hands all others to next.
 func previews(st Store, next http.Handler, log *slog.Logger) http.Handler {
 	transport := &http.Transport{
-		// Proxy stays unset: HTTP_PROXY is for GitHub, not for containers.
+		// Proxy stays unset: HTTP_PROXY is not meant for containers.
 		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     30 * time.Second,
@@ -73,7 +73,7 @@ func previews(st Store, next http.Handler, log *slog.Logger) http.Handler {
 			return
 		}
 		defer limit.release(p.Host)
-		// The deadlines of the server are for webhooks. Previews may stream.
+		// The deadlines of the server are for the API. Previews may stream.
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Time{})
 		_ = rc.SetWriteDeadline(time.Time{})

@@ -22,32 +22,26 @@ Usage:
   previewd serve                              run the service
   previewd ls                                 list previews
   previewd logs [-f] [-tail N] <pr> [service] show a preview's logs
-  previewd destroy <pr>                       remove the label and so the preview
+  previewd destroy <pr>                       delete a preview
   previewd version
 
-<pr> is owner/name#number, or just the number when one repository is served.
+<pr> is owner/name#number, or just the number if no other repository has a
+preview with that number.
 
 Environment:
-  PREVIEWD_DOMAIN           previews live under this domain (required)
-  PREVIEWD_REPOS            comma-separated owner/name list (required)
-  PREVIEWD_GITHUB_TOKEN     fine-grained token: contents read, pull requests
-                            and issues read/write (required)
-  PREVIEWD_GITHUB_API       REST API of a GitHub Enterprise server
-                            (https://api.github.com)
-  PREVIEWD_WEBHOOK_SECRET   secret of the GitHub webhook (required by serve)
-  PREVIEWD_LABEL            label that opts in (preview)
-  PREVIEWD_ALLOW_FORKS      deploy fork commits that somebody with write access
-                            approved with the comment "/preview <commit>" (false)
-  PREVIEWD_DATA_DIR         state directory (/var/lib/previewd)
-  PREVIEWD_NETWORK          Docker network that previewd reaches the previews
-                            on (previewd)
-  PREVIEWD_LISTEN           address for your reverse proxy: the previews and
-                            /webhook (:8080)
-  PREVIEWD_INTERNAL_LISTEN  private address: /api/previews (127.0.0.1:8081)
-  PREVIEWD_MAX_PREVIEWS     previews that may exist at once (20)
-  PREVIEWD_MAX_DEPLOYS      deployments that may run at once (2)
-  PREVIEWD_SERVICE_MEMORY   memory limit of each service (1g)
-  PREVIEWD_SERVICE_CPUS     CPU limit of each service (1)
+  PREVIEWD_DOMAIN          previews live under this domain (required)
+  PREVIEWD_TOKEN           clients need this to deploy; at least 32 characters
+                           (required)
+  PREVIEWD_DATA_DIR        state directory (/var/lib/previewd)
+  PREVIEWD_NETWORK         Docker network that previewd reaches the previews on
+                           (previewd)
+  PREVIEWD_LISTEN          address for your reverse proxy: the previews and the
+                           API (:8080)
+  PREVIEWD_EXPIRE_DAYS     delete previews that nobody pushed to for so long (7)
+  PREVIEWD_MAX_PREVIEWS    previews that may exist at once (20)
+  PREVIEWD_MAX_DEPLOYS     deployments that may run at once (2)
+  PREVIEWD_SERVICE_MEMORY  memory limit of each service (1g)
+  PREVIEWD_SERVICE_CPUS    CPU limit of each service (1)
 `
 
 var errUsage = errors.New("invalid usage; run `previewd help`")

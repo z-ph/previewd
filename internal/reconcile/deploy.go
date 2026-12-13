@@ -3,27 +3,26 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/z-ph/previewd/internal/backend"
-	"github.com/z-ph/previewd/internal/github"
+	"github.com/z-ph/previewd/internal/source"
 	"github.com/z-ph/previewd/internal/spec"
 )
 
-// stepError is a failed step of a deployment or teardown.
+// stepError is a failed step of a deployment.
 type stepError struct {
 	what     string
 	err      error
-	retry    bool // the cause is outside the commit: try it again by itself
 	internal bool // about the host, not the commit: details only go to the log
 }
 
 func (e *stepError) Error() string { return e.what + ": " + e.err.Error() }
 func (e *stepError) Unwrap() error { return e.err }
 
-// public is what the pull request may show.
+// public is what clients may see.
 func (e *stepError) public() string {
 	if e.internal {
 		return e.what + ": see previewd's log"
@@ -31,10 +30,8 @@ func (e *stepError) public() string {
 	return e.Error()
 }
 
-// deploy brings up the commit p was claimed for and reports the outcome.
-func (r *Reconciler) deploy(ctx context.Context, p spec.Preview, pr spec.PullRequest) error {
-	r.comment(ctx, &p, fmt.Sprintf("⏳ Deploying a preview of `%s`…", short(p.HeadSHA)))
-
+// deploy brings up the commit that p holds and records the outcome.
+func (r *Reconciler) deploy(ctx context.Context, p spec.Preview) error {
 	select {
 	case r.slots <- struct{}{}:
 	case <-ctx.Done():
@@ -43,21 +40,18 @@ func (r *Reconciler) deploy(ctx context.Context, p spec.Preview, pr spec.PullReq
 	defer func() { <-r.slots }()
 
 	if step := r.bringUp(ctx, &p); step != nil {
-		return r.fail(ctx, p, pr, step)
+		return r.fail(ctx, p, step)
 	}
 	p.Status = spec.StatusReady
-	p, err := r.o.Store.Put(ctx, p)
-	if err != nil {
+	if _, err := r.o.Store.Put(ctx, p); err != nil {
 		return err
 	}
-	r.comment(ctx, &p, r.readyBody(p, pr))
-	r.log.Info("deployed", "pr", p.Ref.String(), "sha", short(p.HeadSHA), "url", p.URL)
+	r.log.Info("deployed", "pr", p.Ref.String(), "sha", p.HeadSHA, "url", p.URL)
 	return nil
 }
 
-// bringUp downloads, builds and starts p.HeadSHA. It updates p with
-// what was achieved, also when a later step fails. The sources are only
-// needed while building and are removed again.
+// bringUp unpacks, builds and starts p.HeadSHA. It updates p with what was
+// achieved, also when a later step fails.
 func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 	ctx, cancel := context.WithTimeout(ctx, r.o.DeployTimeout)
 	defer cancel()
@@ -68,11 +62,9 @@ func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 			r.log.Warn("remove sources", "pr", p.Ref.String(), "err", err)
 		}
 	}()
-	if err := r.download(ctx, *p, dir); err != nil {
-		// A commit that was typed may not exist. The head of a pull request
-		// does, although GitHub may need a moment to serve it.
-		missing := p.ApprovedSHA != "" && errors.Is(err, github.ErrNotFound)
-		return &stepError{what: "download failed", err: err, retry: !missing && !errors.Is(err, github.ErrRejected)}
+	if err := r.unpack(*p, dir); err != nil {
+		known := errors.Is(err, source.ErrRejected) || errors.Is(err, source.ErrMissing)
+		return &stepError{what: "reading the sources failed", err: err, internal: !known}
 	}
 	cfg, err := spec.LoadConfig(dir)
 	if err != nil {
@@ -89,31 +81,38 @@ func (r *Reconciler) bringUp(ctx context.Context, p *spec.Preview) *stepError {
 	p.Initialized = p.Initialized || runInit
 	stored, err := r.o.Store.Put(context.WithoutCancel(ctx), *p)
 	if err != nil {
-		return &stepError{what: "saving the preview failed", err: err, retry: true, internal: true}
+		return &stepError{what: "saving the preview failed", err: err, internal: true}
 	}
 	*p = stored
 	return nil
 }
 
-// download fetches the sources into dir, replacing leftovers of a crash.
-func (r *Reconciler) download(ctx context.Context, p spec.Preview, dir string) error {
+// unpack puts the sources into dir, replacing leftovers of a crash.
+func (r *Reconciler) unpack(p spec.Preview, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	return r.o.GitHub.Download(ctx, p.Ref.Repo, p.HeadSHA, dir)
+	return r.o.Sources.Extract(p.Ref, p.HeadSHA, dir)
 }
 
-// fail records a failed step on the preview and in the comment. pr is empty
-// when the preview is being deleted.
-func (r *Reconciler) fail(ctx context.Context, p spec.Preview, pr spec.PullRequest, step *stepError) error {
-	p.Status, p.Error, p.Retry = spec.StatusFailed, r.redact(step.public()), step.retry
-	p, err := r.o.Store.Put(ctx, p)
-	if err != nil {
+// fail records a failed step on the preview.
+func (r *Reconciler) fail(ctx context.Context, p spec.Preview, step *stepError) error {
+	p.Status, p.Error = spec.StatusFailed, r.redact(step.public())
+	if _, err := r.o.Store.Put(ctx, p); err != nil {
 		return errors.Join(step, err)
 	}
-	r.comment(ctx, &p, r.failedBody(p, pr))
 	return step
+}
+
+// redact removes host paths from an error.
+func (r *Reconciler) redact(s string) string {
+	for _, path := range append([]string{r.o.WorkDir}, r.o.Redact...) {
+		if path != "" {
+			s = strings.ReplaceAll(s, path, "…")
+		}
+	}
+	return s
 }

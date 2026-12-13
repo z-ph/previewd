@@ -6,12 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/z-ph/previewd/internal/backend"
-	"github.com/z-ph/previewd/internal/github"
-	"github.com/z-ph/previewd/internal/store"
+	"github.com/z-ph/previewd/internal/spec"
 )
 
 // list prints the previews in the database.
@@ -50,18 +53,8 @@ func logs(ctx context.Context, c config, args []string, stdout, stderr io.Writer
 		return errUsage
 	}
 	opts.Service = fs.Arg(1)
-	ref, err := c.pullRequest(fs.Arg(0))
+	ref, err := find(ctx, c, fs.Arg(0))
 	if err != nil {
-		return err
-	}
-	st, err := openStore(ctx, c)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	if _, err := st.Get(ctx, ref); errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("%v has no preview", ref)
-	} else if err != nil {
 		return err
 	}
 	b, err := newBackend(c)
@@ -74,23 +67,70 @@ func logs(ctx context.Context, c config, args []string, stdout, stderr io.Writer
 	return nil
 }
 
-// destroy removes the preview label. The running service then deletes the
-// preview, as it would if someone removed the label on GitHub.
+// destroy asks the running service to delete a preview.
 func destroy(ctx context.Context, c config, args []string, stdout, _ io.Writer) error {
 	if len(args) != 1 {
 		return errUsage
 	}
-	ref, err := c.pullRequest(args[0])
+	ref, err := find(ctx, c, args[0])
 	if err != nil {
 		return err
 	}
-	gh, err := github.New(github.Options{Token: c.token, BaseURL: c.githubAPI})
+	url := fmt.Sprintf("http://%s/api/previews/%v/%d", localAddress(c.listen), ref.Repo, ref.Number)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
 	}
-	if err := gh.RemoveLabel(ctx, ref, c.label); err != nil {
-		return err
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	// Not http.DefaultClient: the service is here, whatever HTTP_PROXY says.
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("is the service running? %w", err)
 	}
-	fmt.Fprintf(stdout, "Removed the %q label from %v. The service deletes the preview within a few minutes.\n", c.label, ref)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("the service answered %s", resp.Status)
+	}
+	fmt.Fprintf(stdout, "Deleting the preview of %v. The next push to the pull request creates it again, unless you remove the label.\n", ref)
 	return nil
+}
+
+// localAddress turns an address to listen on into one to connect to.
+func localAddress(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// find returns the pull request named by s, owner/name#n or just n, if it has
+// a preview.
+func find(ctx context.Context, c config, s string) (spec.PRRef, error) {
+	st, err := openStore(ctx, c)
+	if err != nil {
+		return spec.PRRef{}, err
+	}
+	defer st.Close()
+	previews, err := st.List(ctx)
+	if err != nil {
+		return spec.PRRef{}, err
+	}
+	var found []spec.PRRef
+	for _, p := range previews {
+		if s == strconv.Itoa(p.Ref.Number) || strings.EqualFold(s, p.Ref.String()) {
+			found = append(found, p.Ref)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return spec.PRRef{}, fmt.Errorf("%s has no preview", s)
+	case 1:
+		return found[0], nil
+	}
+	return spec.PRRef{}, errors.New("several repositories have a preview with that number: use owner/name#number")
 }
