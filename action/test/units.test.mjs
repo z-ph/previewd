@@ -111,10 +111,15 @@ test('GitHub', async (t) => {
   const own = { id: 5, user: { login: 'github-actions[bot]' }, body: '<!-- previewd -->\nold' }
   const forged = { id: 4, user: { login: 'mallory' }, body: '<!-- previewd -->\nold' }
   let comments = [...Array(100).fill(forged), own]
+  let meanwhile = [] // written by another run at the same time
   const { address, seen } = await listen(t, (req) => {
     const route = `${req.method} ${req.url.replace('/repos/acme/app', '')}`
     const page = Number(/&page=(\d+)/.exec(req.url)?.[1]) - 1
     if (route.startsWith('GET /issues/7/comments')) return [200, comments.slice(page * 100, page * 100 + 100)]
+    if (route === 'POST /issues/7/comments') {
+      comments = [...comments, ...meanwhile, { ...own, id: 6 }]
+      return [201, { id: 6 }]
+    }
     return {
       'GET /pulls/7': [200, { state: 'open', labels: [{ name: 'x' }], head: { sha, repo: { full_name: 'Acme/App' } } }],
       'GET /pulls/8': [200, { state: 'closed', labels: [], head: { sha, repo: null } }],
@@ -128,7 +133,7 @@ test('GitHub', async (t) => {
         { event: 'unlabeled', label: { name: 'bug' }, created_at: '2026-01-04T00:00:00Z' },
       ]],
       'PATCH /issues/comments/5': [200, {}],
-      'POST /issues/7/comments': [201, {}],
+      'DELETE /issues/comments/6': [204],
       'GET /pulls/9': [403, { message: 'no access' }],
     }[route] ?? [404, {}]
   })
@@ -147,10 +152,16 @@ test('GitHub', async (t) => {
   assert.equal(await readFile(file, 'utf8'), 'tarball')
   await assert.rejects(gh.archive('b'.repeat(40), file), /no commit/)
 
-  const writes = () => seen.filter((r) => ['PATCH', 'POST'].includes(r.method)).map((r) => `${r.method} ${JSON.parse(r.body).body}`)
+  const writes = () => seen.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.body && JSON.parse(r.body).body}`.trim())
   await gh.comment(7, 'one')
   comments = [forged]
   await gh.comment(7, 'two', { create: false })
   await gh.comment(7, 'three')
   assert.deepEqual(writes(), ['PATCH <!-- previewd -->\none', 'POST <!-- previewd -->\nthree'])
+
+  comments = []
+  meanwhile = [own]
+  seen.length = 0
+  await gh.comment(7, 'four')
+  assert.deepEqual(writes(), ['POST <!-- previewd -->\nfour', 'PATCH <!-- previewd -->\nfour', 'DELETE'])
 })

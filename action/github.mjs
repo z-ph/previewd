@@ -77,6 +77,12 @@ export class GitHub {
     if (!create) return
     const res = await this.call('POST', `/issues/${number}/comments`, { body })
     if (!res.ok) throw new Error(`GitHub does not accept comments on pull request ${number}. Does the workflow have the permission "pull-requests: write"?`)
+    // Another run may have done the same just now. The oldest comment stays.
+    const { id: own } = await res.json()
+    const oldest = await this.findComment(number)
+    if (!oldest || oldest === own) return
+    await this.call('PATCH', `/issues/comments/${oldest}`, { body })
+    await this.call('DELETE', `/issues/comments/${own}`)
   }
 
   async findComment(number) {
