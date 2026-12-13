@@ -20,6 +20,6 @@ of the tunnel instead of 8080.
 
 ## The public server has ports 80 and 443 free
 
-Install previewd with `--with-caddy` and tunnel ports 80 and 443 to it: the
+Set `COMPOSE_PROFILES=caddy` in `.env` and tunnel ports 80 and 443 to it: the
 example has the lines for that. Connections reach Caddy unchanged, so it gets
 the certificates as usual.

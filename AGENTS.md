@@ -62,7 +62,7 @@ Ask before adding anything else.
   `integration` build tag and are not run by default CI (CI only vets them).
   Run them with `test/integration/run.sh` (honours `DOCKER_HOST`); it
   creates and removes everything it needs, all named after a run id.
-- `test/deploy.sh` runs the installer for real and checks what it exposes. CI
+- `test/deploy.sh` installs previewd for real and checks what it exposes. CI
   runs it; locally it needs free ports and no installed previewd.
 - Before pushing: `go vet ./...`, `golangci-lint run`, `go test ./...`,
   `CGO_ENABLED=0 go build ./cmd/previewd`,
@@ -72,6 +72,11 @@ Ask before adding anything else.
 
 - One feature per branch and pull request; keep `main` green.
 - Commit messages: imperative, short subject, body explains why.
+- Release: push a tag such as `v1.2.3` on `main`. `release.yml` publishes the image
+  and moves the tag `v1`. Servers and repositories follow `v1`, so a change that
+  breaks an existing `.env`, workflow or `.preview/compose.yml` needs `v2`.
+- `deploy/docker-compose.yml` is all that users download. It must not refer to
+  other files of the repository.
 
 ## Trust boundary
 
