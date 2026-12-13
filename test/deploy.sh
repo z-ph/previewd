@@ -43,6 +43,11 @@ up() { docker compose up --detach --wait >up.log 2>&1 || { cat up.log >&2; retur
 echo "== behind another reverse proxy"
 echo "PREVIEWD_DOMAIN=preview.localhost" >.env
 grep -q "PREVIEWD_TOKEN.*openssl" <<<"$(docker compose up --detach 2>&1 || true)" || fail "a missing token is not explained"
+printf 'PREVIEWD_DOMAIN=preview.localhost\nPREVIEWD_TOKEN=short\n' >.env
+if up 2>/dev/null; then fail "the installation with a short token looks fine"; fi
+grep -q "at least 32 characters" <<<"$(docker compose logs previewd)" || fail "a short token is not explained"
+echo "ok: a server that does not start is reported"
+echo "PREVIEWD_DOMAIN=preview.localhost" >.env
 token="$(openssl rand -hex 32)"
 echo "PREVIEWD_TOKEN=$token" >>.env
 up

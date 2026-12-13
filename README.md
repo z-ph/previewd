@@ -18,15 +18,15 @@ them, and a repository moves to another server by changing two values.
 
 ## Quick start
 
-On a machine with Docker:
+On a Linux machine with Docker:
 
 ```sh
 mkdir previewd && cd previewd
 curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
 ```
 
-Put two lines into a file `.env` next to it. The token is yours to choose, for
-example with `openssl rand -hex 32`:
+Put two lines into a file `.env` next to it. The token is yours to choose, at
+least 32 letters and digits, for example from `openssl rand -hex 32`:
 
 ```ini
 PREVIEWD_DOMAIN=preview.example.com
@@ -34,7 +34,7 @@ PREVIEWD_TOKEN=...
 ```
 
 ```sh
-docker compose up -d
+docker compose up -d --wait
 ```
 
 Let the reverse proxy you already run (nginx, Caddy, Traefik, ...) send

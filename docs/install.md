@@ -3,7 +3,7 @@
 You need:
 
 - A Linux machine with [Docker Engine](https://docs.docker.com/engine/install/)
-  25 or later and the Compose plugin. x86-64 and ARM both work. previewd uses
+  25 or later and the Compose plugin. x86-64 and ARM64 both work. previewd uses
   `127.0.0.1:8080`; if that is taken, put another address into `.env`, such as
   `HTTP_LISTEN=127.0.0.1:8090`.
   Use a machine of its own: previews run code from pull requests.
@@ -15,7 +15,8 @@ You need:
 - A wildcard DNS record for the previews, such as
   `*.preview.example.com  A  203.0.113.10`.
 
-It needs no access to GitHub.
+previewd never connects to GitHub. Only installing and updating do, to download
+the Compose file and the image.
 
 ## Install
 
@@ -24,8 +25,8 @@ mkdir previewd && cd previewd
 curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
 ```
 
-Put two lines into a file `.env` next to it. The token is yours to choose, for
-example with `openssl rand -hex 32`:
+Put two lines into a file `.env` next to it. The token is yours to choose, at
+least 32 letters and digits, for example from `openssl rand -hex 32`:
 
 ```ini
 PREVIEWD_DOMAIN=preview.example.com
@@ -33,10 +34,11 @@ PREVIEWD_TOKEN=...
 ```
 
 ```sh
-docker compose up -d
+docker compose up -d --wait
 ```
 
-`chmod 600 .env` keeps the token from other users of the machine. All other
+`--wait` reports a server that does not start; `docker compose logs previewd` says
+why. `chmod 600 .env` keeps the token from other users of the machine. All other
 settings are optional, see [Configuration](configuration.md).
 
 1. [Connect your reverse proxy](proxy.md): one rule that sends
@@ -82,7 +84,7 @@ remove the label.
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/z-ph/previewd/v1/deploy/docker-compose.yml
 docker compose pull
-docker compose up -d
+docker compose up -d --wait
 ```
 
 Previews keep running. They do not answer for the few seconds in which previewd

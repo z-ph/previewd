@@ -16,7 +16,7 @@ services:
     env_file: .env
     environment:
       PREVIEWD_DOMAIN: ${PREVIEWD_DOMAIN:?is missing in .env, for example preview.example.com}
-      PREVIEWD_TOKEN: ${PREVIEWD_TOKEN:?is missing in .env, for example from openssl rand -hex 32}
+      PREVIEWD_TOKEN: ${PREVIEWD_TOKEN:?is missing in .env. At least 32 characters, for example from openssl rand -hex 32}
       # Fixed by this file: the networks and volumes below depend on them.
       PREVIEWD_DATA_DIR: /var/lib/previewd
       PREVIEWD_NETWORK: previewd
@@ -57,7 +57,7 @@ services:
     profiles: [caddy]
     image: caddy:2.11-alpine
     # Not a Compose config: Compose would not notice when its content changes.
-    command: [sh, -c, 'echo "$$CADDYFILE" >/etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile']
+    command: [sh, -c, 'printf "%s" "$$CADDYFILE" >/etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile']
     environment:
       CADDYFILE: |
         {
