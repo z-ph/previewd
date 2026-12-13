@@ -49,10 +49,14 @@ func (r *Reconciler) Views(ctx context.Context) ([]View, error) {
 
 // Logs writes the last lines of a service's log to w. If the service is
 // running, new ones follow until ctx is done. It returns store.ErrNotFound if
-// there is no such service.
+// there is no such service. Otherwise it writes at once, if only nothing:
+// readers can tell a quiet service from one that does not answer.
 func (r *Reconciler) Logs(ctx context.Context, ref spec.PRRef, service string, w io.Writer) error {
 	s, err := r.service(ctx, ref, service)
 	if err != nil {
+		return err
+	}
+	if _, err := w.Write(nil); err != nil {
 		return err
 	}
 	opts := backend.LogsOptions{Service: service, Tail: 200, Follow: s.State == "running", Bare: true}

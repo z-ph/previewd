@@ -46,12 +46,18 @@ export function canvas(view, world) {
   }
 
   view.addEventListener('pointerdown', e => {
+    if (e.button) return // only the main one
     if (!pointers.size) distance = 0
     pointers.set(e.pointerId, [e.clientX, e.clientY])
   })
+  const release = e => {
+    pointers.delete(e.pointerId)
+    if (!pointers.size) view.classList.remove('dragging')
+  }
   addEventListener('pointermove', e => {
     const from = pointers.get(e.pointerId)
     if (!from) return
+    if (!e.buttons) return release(e) // let go where nobody told us
     const to = [e.clientX, e.clientY]
     pointers.set(e.pointerId, to)
     distance += Math.abs(to[0] - from[0]) + Math.abs(to[1] - from[1])
@@ -62,10 +68,6 @@ export function canvas(view, world) {
       pan(to[0] - from[0], to[1] - from[1])
     }
   })
-  const release = e => {
-    pointers.delete(e.pointerId)
-    if (!pointers.size) view.classList.remove('dragging')
-  }
   addEventListener('pointerup', release)
   addEventListener('pointercancel', release)
   view.addEventListener('click', e => {

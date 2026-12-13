@@ -43,15 +43,19 @@ func (b *Backend) Inspect(ctx context.Context, refs []spec.PRRef) (map[spec.PRRe
 	}
 	out := map[spec.PRRef]backend.Detail{}
 	projects := map[string]bool{}
+	oneShot := map[spec.PRRef]map[string]bool{}
 	for _, ref := range refs {
-		d, err := readDetail(filepath.Join(b.stateDir(ref), modelFile))
+		modelJSON, err := os.ReadFile(filepath.Join(b.stateDir(ref), modelFile))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // not deployed yet, or refused
 		}
 		if err != nil {
 			return nil, err
 		}
-		out[ref] = d
+		if out[ref], err = parseDetail(modelJSON); err != nil {
+			return nil, err
+		}
+		oneShot[ref] = oneShots(modelJSON)
 		projects[ref.Project()] = true
 	}
 	found, err := b.containers(ctx, projects)
@@ -69,13 +73,14 @@ func (b *Backend) Inspect(ctx context.Context, refs []spec.PRRef) (map[spec.PRRe
 			if c.State.Health != nil {
 				s.Health = c.State.Health.Status
 			}
-			s.Done = s.Done && s.State == "exited" && s.ExitCode == 0
+			s.Done = oneShot[ref][s.Service] && s.State == "exited" && s.ExitCode == 0
 		}
 	}
 	return out, nil
 }
 
-// containers returns the containers of projects by project and service.
+// containers returns the containers of projects by project and service. While
+// compose replaces a container there are two: the newer one counts.
 func (b *Backend) containers(ctx context.Context, projects map[string]bool) (map[[2]string]container, error) {
 	if len(projects) == 0 {
 		return nil, nil
@@ -104,18 +109,16 @@ func (b *Backend) containers(ctx context.Context, projects map[string]bool) (map
 	}
 	out := map[[2]string]container{}
 	for _, c := range found {
-		out[[2]string{c.Config.Labels[labelProject], c.Config.Labels[labelService]}] = c
+		key := [2]string{c.Config.Labels[labelProject], c.Config.Labels[labelService]}
+		if _, ok := out[key]; !ok { // docker lists the newest first
+			out[key] = c
+		}
 	}
 	return out, nil
 }
 
-// readDetail reads what the generated model says about the services. Done is
-// set for those that are meant to exit.
-func readDetail(modelPath string) (backend.Detail, error) {
-	data, err := os.ReadFile(modelPath)
-	if err != nil {
-		return backend.Detail{}, err
-	}
+// parseDetail returns what the generated model says about the services.
+func parseDetail(modelJSON []byte) (backend.Detail, error) {
 	var m struct {
 		Services map[string]struct {
 			Image string `json:"image"`
@@ -136,13 +139,12 @@ func readDetail(modelPath string) (backend.Detail, error) {
 			} `json:"expose"`
 		} `json:"x-preview"`
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := json.Unmarshal(modelJSON, &m); err != nil {
 		return backend.Detail{}, fmt.Errorf("parse the generated compose file: %w", err)
 	}
-	oneShot := oneShots(modelPath)
 	d := backend.Detail{Expose: spec.Endpoint{Service: m.Preview.Expose.Service, Port: m.Preview.Expose.Port}}
 	for name, svc := range m.Services {
-		s := backend.Service{ServiceState: backend.ServiceState{Service: name, Done: oneShot[name]}, Image: svc.Image}
+		s := backend.Service{ServiceState: backend.ServiceState{Service: name}, Image: svc.Image}
 		if b := svc.Build; b != nil {
 			switch {
 			case b.Inline != "":

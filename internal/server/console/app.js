@@ -20,6 +20,7 @@ let query = ''
 let onlyProblems = false
 let drawn = '' // what the map shows
 let timer = null
+let round = 0 // of refresh: answers to earlier ones are ignored
 
 function summary() {
   const problems = data.previews.filter(hasProblem).length
@@ -58,29 +59,32 @@ function select(id) {
 // refresh loads the overview and plans the next time.
 async function refresh() {
   clearTimeout(timer)
-  const used = token.get()
+  const mine = ++round
+  let next
   try {
-    const next = await overview()
-    if (token.get() !== used) return // signed out in the meantime
-    data = next
-    render()
+    next = await overview()
   } catch (err) {
+    if (mine !== round) return
     if (err instanceof WrongToken) return signOut('Wrong token.')
-    if (!data) throw err
-    $('summary').textContent = 'previewd does not answer. Trying again.'
+    $('summary').textContent = $('login-error').textContent = 'previewd does not answer. Trying again.'
+    return schedule()
   }
+  if (mine !== round) return
+  data = next
+  $('login').hidden = true
+  render()
   schedule()
 }
 
 function schedule() {
-  clearTimeout(timer)
   if (document.hidden) return
-  const deploying = data.previews.some(p => p.status === 'deploying' || p.status === 'deleting')
+  const deploying = data?.previews.some(p => p.status === 'deploying' || p.status === 'deleting')
   timer = setTimeout(refresh, deploying ? REFRESH_DEPLOYING : REFRESH)
 }
 
 function signOut(reason = '') {
   clearTimeout(timer)
+  round++
   token.clear()
   if (data) details.show(null, data)
   data = null
@@ -93,21 +97,12 @@ function signOut(reason = '') {
   $('token').focus()
 }
 
-async function signIn(secret) {
-  token.set(secret)
-  try {
-    await refresh()
-    if (data) $('login').hidden = true
-  } catch {
-    signOut('previewd does not answer. Try again.')
-  }
-}
-
-$('login').querySelector('form').onsubmit = async e => {
+$('login').querySelector('form').onsubmit = e => {
   e.preventDefault()
-  const secret = $('token').value.trim()
+  token.set($('token').value.trim())
   $('token').value = ''
-  await signIn(secret)
+  $('login-error').textContent = ''
+  refresh()
 }
 $('signout').onclick = () => signOut()
 $('query').oninput = e => {
@@ -126,7 +121,7 @@ for (const button of document.querySelectorAll('[data-zoom]')) {
   button.onclick = () => factor ? map.zoom(factor) : map.fitAll()
 }
 addEventListener('keydown', e => { if (e.key === 'Escape' && selected) select(null) })
-document.addEventListener('visibilitychange', () => { if (data && !document.hidden) refresh() })
+document.addEventListener('visibilitychange', () => { if (token.get() && !document.hidden) refresh() })
 
-if (token.get()) signIn(token.get())
+if (token.get()) refresh()
 else signOut()

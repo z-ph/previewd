@@ -15,21 +15,19 @@ export const volumeID = (p, name) => `${previewID(p)}/volume/${name}`
 export const ROOT = 'previewd'
 
 // columnsOf returns the column of each service: one more than the services
-// that depend on it. Compose refuses cycles, but do not rely on it.
+// that depend on it.
 function columnsOf(p) {
   const columns = new Map(p.services.map(s => [s.name, 1]))
-  for (let pass = 0; pass < p.services.length; pass++) {
-    let changed = false
-    for (const s of p.services) {
-      for (const needed of s.dependsOn ?? []) {
-        const column = columns.get(s.name) + 1
-        if (columns.has(needed) && columns.get(needed) < column) {
-          columns.set(needed, column)
-          changed = true
-        }
-      }
+  const needs = new Map(p.services.map(s => [s.name, (s.dependsOn ?? []).filter(n => columns.has(n))]))
+  const waiting = new Map(p.services.map(s => [s.name, 0])) // for this many dependents
+  for (const names of needs.values()) for (const n of names) waiting.set(n, waiting.get(n) + 1)
+  const ready = [...waiting.keys()].filter(name => !waiting.get(name))
+  for (const name of ready) { // grows meanwhile; services in a cycle never get here
+    for (const n of needs.get(name)) {
+      columns.set(n, Math.max(columns.get(n), columns.get(name) + 1))
+      waiting.set(n, waiting.get(n) - 1)
+      if (!waiting.get(n)) ready.push(n)
     }
-    if (!changed) break
   }
   return columns
 }
@@ -60,20 +58,23 @@ function nodesOf(p) {
 // place gives the nodes of a column their position, next to what they are
 // connected to in the columns before.
 function place(columns, left, top, rows) {
-  const placed = []
+  const incoming = new Map() // the heights of what is connected to an id
   columns.forEach((column, i) => {
     const wanted = new Map(column.map(n => {
-      const from = placed.filter(m => m.to.includes(n.id))
-      return [n, from.length ? from.reduce((sum, m) => sum + m.y, 0) / from.length : Infinity]
+      const from = incoming.get(n.id)
+      return [n, from ? from.reduce((sum, y) => sum + y, 0) / from.length : Infinity]
     }))
     column.sort((a, b) => wanted.get(a) === wanted.get(b) ? 0 : wanted.get(a) - wanted.get(b))
     column.forEach((n, j) => {
       n.x = left + PADDING + i * COLUMN
       n.y = top + HEAD + (rows - column.length) * ROW / 2 + j * ROW
+      for (const id of n.to) {
+        if (incoming.has(id)) incoming.get(id).push(n.y)
+        else incoming.set(id, [n.y])
+      }
     })
-    placed.push(...column)
   })
-  return placed
+  return columns.flat()
 }
 
 export function layout(previews) {

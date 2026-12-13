@@ -27,14 +27,9 @@ export const overview = async () => (await call('overview')).json()
 export const remove = p => call(previewPath(p), { method: 'DELETE' })
 export const usage = async (p, service, signal) => (await call(servicePath(p, service) + '/usage', { signal })).json()
 
-// logs calls write for every piece of the log. While the service runs, it goes on
+// logs returns a reader of the log. While the service runs, the log goes on
 // until signal aborts.
-export async function logs(p, service, signal, write) {
+export async function logs(p, service, signal) {
   const res = await call(servicePath(p, service) + '/logs', { signal })
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) return
-    write(value)
-  }
+  return res.body.pipeThrough(new TextDecoderStream()).getReader()
 }

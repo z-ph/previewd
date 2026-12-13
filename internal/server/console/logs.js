@@ -30,15 +30,16 @@ export function logView(preview, current, signal) {
   async function follow() {
     while (!signal.aborted) {
       const before = startedAt()
-      let started = false
       try {
-        await logs(preview, service, signal, piece => {
-          if (!started) text.data = '' // the last lines come again
-          started = true
-          state.textContent = running() ? 'last 200 lines, live' : 'last 200 lines'
-          append(piece)
-        })
-        if (!started) state.textContent = 'no output'
+        const log = await logs(preview, service, signal)
+        state.textContent = running() ? 'last 200 lines, live' : 'last 200 lines'
+        const { done, value } = await log.read()
+        if (done) state.textContent = 'no output'
+        else {
+          text.data = '' // the last lines come again
+          append(value)
+          for (let next; !(next = await log.read()).done;) append(next.value)
+        }
       } catch {
         state.textContent = 'not available'
       }

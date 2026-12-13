@@ -130,14 +130,17 @@ func logs(v Viewer, log *slog.Logger) func(http.ResponseWriter, *http.Request, s
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Accel-Buffering", "no") // nginx would hold lines back
-		out := &stream{w: w, rc: http.NewResponseController(w)}
-		err := v.Logs(r.Context(), ref, r.PathValue("service"), out)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		out := &stream{w: w, rc: http.NewResponseController(w), failed: cancel}
+		err := v.Logs(ctx, ref, r.PathValue("service"), out)
 		// The end of the response needs to be sent, too.
 		_ = out.rc.SetWriteDeadline(time.Now().Add(time.Minute))
 		switch {
-		case err == nil || r.Context().Err() != nil:
+		case err == nil || ctx.Err() != nil:
 		case out.started:
 			log.Warn("stream logs", "path", r.URL.Path, "err", err)
+			panic(http.ErrAbortHandler) // the client must not take this for the end
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, "no such service", http.StatusNotFound)
 		default:
@@ -153,6 +156,7 @@ type stream struct {
 	w       http.ResponseWriter
 	rc      *http.ResponseController
 	started bool
+	failed  func() // called when the client does not take what is written
 }
 
 func (s *stream) Write(p []byte) (int, error) {
@@ -164,6 +168,9 @@ func (s *stream) Write(p []byte) (int, error) {
 	n, err := s.w.Write(p)
 	if err == nil {
 		err = s.rc.Flush()
+	}
+	if err != nil {
+		s.failed()
 	}
 	return n, err
 }

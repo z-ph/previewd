@@ -613,3 +613,21 @@ func TestUpReconnectAlreadyConnected(t *testing.T) {
 		t.Fatalf("connect calls = %d, want one per container", n)
 	}
 }
+
+// docker needs the chance to stop the compose process that it started.
+func TestExecRunnerAsksToStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &bytes.Buffer{}
+	err := ExecRunner{}.Run(ctx, Command{
+		Path: "/bin/sh", Args: []string{"-c", `trap 'echo stopped; exit 0' TERM; echo started >&2; while :; do sleep 0.1; done`},
+		Env: []string{"PATH=/usr/bin:/bin"}, Stdout: out, Stderr: writerFunc(func(p []byte) (int, error) { cancel(); return len(p), nil }),
+	})
+	if !errors.Is(err, context.Canceled) || out.String() != "stopped\n" {
+		t.Errorf("%v, %q", err, out)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

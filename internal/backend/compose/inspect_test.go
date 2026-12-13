@@ -28,7 +28,9 @@ const inspected = `[
   {"RestartCount": 2, "Config": {"Labels": {"com.docker.compose.project": "PROJECT", "com.docker.compose.service": "web"}},
    "State": {"Status": "running", "StartedAt": "2026-12-13T10:00:00.5Z", "Health": {"Status": "healthy"}}},
   {"Config": {"Labels": {"com.docker.compose.project": "PROJECT", "com.docker.compose.service": "migrate"}},
-   "State": {"Status": "exited", "StartedAt": "2026-12-13T09:00:00Z"}}
+   "State": {"Status": "exited", "StartedAt": "2026-12-13T09:00:00Z"}},
+  {"Config": {"Labels": {"com.docker.compose.project": "PROJECT", "com.docker.compose.service": "web"}},
+   "State": {"Status": "exited", "ExitCode": 137, "StartedAt": "2026-12-13T08:00:00Z"}}
 ]`
 
 func writeModel(t *testing.T, state string, content string) {
@@ -78,6 +80,21 @@ func TestInspect(t *testing.T) {
 	}
 	if args := r.call("container inspect").Args; !slices.Equal(args[len(args)-2:], []string{"c1", "c2"}) {
 		t.Errorf("inspects %q", args)
+	}
+}
+
+// Before its container exists, a one-shot service has not done its work.
+func TestInspectWithoutContainers(t *testing.T) {
+	b, state := newBackend(t, &fakeRunner{})
+	writeModel(t, state, inspectModel)
+	got, err := b.Inspect(t.Context(), []spec.PRRef{ref})
+	if err != nil || len(got[ref].Services) != 3 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	for _, s := range got[ref].Services {
+		if s.State != "" || s.Done {
+			t.Errorf("%+v", s)
+		}
 	}
 }
 

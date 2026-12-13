@@ -146,7 +146,7 @@ export function panel(aside, { close, changed }) {
   async function measure(view) {
     while (!view.abort.signal.aborted) {
       try {
-        if (view.measure) {
+        if (view.measure && !document.hidden) {
           view.measured = await view.measure(view.abort.signal)
           if (view === shown) render()
         }
@@ -165,7 +165,7 @@ export function panel(aside, { close, changed }) {
       el('div', { class: 'head' }, view.title, el('button', { onclick: close, 'aria-label': 'Close', title: 'Close' }, '✕')),
       view.body, found.once?.(view.abort.signal)].filter(Boolean))
     render()
-    if (id !== ROOT) measure(view)
+    if ('measure' in found) measure(view)
   }
 
   function hide() {
