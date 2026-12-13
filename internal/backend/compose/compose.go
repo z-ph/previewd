@@ -177,7 +177,11 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 		return "", err
 	}
 	modelPath := filepath.Join(state, modelFile)
-	if err := os.WriteFile(modelPath, final, 0o600); err != nil {
+	// Not in place: Inspect may be reading the old one.
+	if err := os.WriteFile(modelPath+".new", final, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(modelPath+".new", modelPath); err != nil {
 		return "", err
 	}
 
@@ -303,6 +307,9 @@ func (b *Backend) Logs(ctx context.Context, ref spec.PRRef, opts backend.LogsOpt
 	}
 	if opts.Follow {
 		args = append(args, "--follow")
+	}
+	if opts.Bare {
+		args = append(args, "--no-log-prefix")
 	}
 	if opts.Service != "" {
 		args = append(args, "--", opts.Service)

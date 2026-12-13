@@ -18,6 +18,8 @@ spec  <-  store / source / backend/*  <-  reconcile  <-  server  <-  cmd
   `server` or `cmd`.
 - `server` is HTTP only. `cmd/previewd` is the only place that wires concrete
   implementations together.
+- `internal/server/console` is the web console: plain HTML, CSS and JavaScript
+  modules, embedded as they are. No framework and no build step.
 - `action/` is the client. It shares nothing with the server but the API in
   `internal/server/api.go`. Everything about GitHub (labels, forks, approvals, the
   comment) belongs there: the server must work for any client that has the token.

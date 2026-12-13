@@ -64,7 +64,7 @@ func newPreviewd(t *testing.T) previewd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(server.New("secret", st, nil, slog.New(slog.DiscardHandler)))
+	srv := httptest.NewServer(server.New("secret", st, nil, server.Info{}, slog.New(slog.DiscardHandler)))
 	t.Cleanup(func() { srv.Close(); st.Close() })
 	return previewd{t, st, srv.URL}
 }

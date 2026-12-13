@@ -65,6 +65,14 @@ why. All other settings are optional, see [Configuration](configuration.md).
 | `caddy`    | Only with `COMPOSE_PROFILES=caddy`: owns ports 80 and 443 and gets one certificate per preview. |
 | `frpc`     | Only with `COMPOSE_PROFILES=frpc`: connects to an frp server with a public address. |
 
+## The console
+
+Open `https://previewd.preview.example.com` and sign in with `PREVIEWD_TOKEN`. A map
+shows every preview with its services, what they depend on and their volumes.
+Select one for its state, memory and CPU, its logs, or to delete the preview.
+
+Whoever has the token can do this. The browser keeps it until you sign out.
+
 ## Everyday commands
 
 Run these in the directory with `docker-compose.yml`:
@@ -113,10 +121,11 @@ docker compose --profile caddy --profile frpc down --volumes --rmi all
 ## Troubleshooting
 
 **The server does not answer from the internet.** The DNS record must point
-to the reverse proxy. `curl -i http://127.0.0.1:8080/` shows whether previewd
-itself runs: it answers 404 and the host it was asked for. If the public address
-gives the same answer with a wrong host, the proxy does not pass on the `Host`
-header.
+to the reverse proxy. `curl -i http://127.0.0.1:8080/nothing` shows whether previewd
+itself runs: it answers 404 and the host it was asked for. If
+`https://previewd.preview.example.com/nothing` answers with another host than its
+own, or a preview address opens the console, the proxy does not pass on the
+`Host` header.
 
 With `COMPOSE_PROFILES=caddy`, ports 80 and 443 must be open in the firewall and in the
 security group of your cloud. `docker compose logs caddy` shows why a

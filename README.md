@@ -79,6 +79,9 @@ x-preview:
 
 Label a pull request `preview`, and the address appears in a comment.
 
+`https://previewd.preview.example.com` itself is a console: a map of all previews and
+their services, with logs. Sign in with `PREVIEWD_TOKEN`.
+
 - [Install](docs/install.md), including updates, troubleshooting and security
 - [Connect a repository](docs/repository.md): the workflow and `.preview/compose.yml`
 - [Configuration](docs/configuration.md)
@@ -116,7 +119,7 @@ internal/store       SQLite persistence
 internal/source      uploaded source archives
 internal/backend     Backend extension point (compose, fake)
 internal/reconcile   desired vs actual state, one lock per pull request
-internal/server      HTTP: forwarding to previews, /api/previews, /caddy-ask, /healthz
+internal/server      HTTP: forwarding to previews, the API, the web console, /caddy-ask
 action.yml, action/  the GitHub Action: pull request events, approvals, the comment
 deploy/              Compose file with the metadata guard, optional Caddy and frp client
 docs/  examples/

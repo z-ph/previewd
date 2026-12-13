@@ -47,14 +47,14 @@ func (f *fakeDeployer) State(context.Context, spec.PRRef) (spec.Preview, error) 
 	return *f.preview, nil
 }
 
-func call(t *testing.T, d Deployer, method, path, auth, body string) (int, string) {
+func call(t *testing.T, d App, method, path, auth, body string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	if auth != "" {
 		r.Header.Set("Authorization", auth)
 	}
 	w := httptest.NewRecorder()
-	New(token, openStore(t, spec.StatusReady, ""), d, discard).ServeHTTP(w, r)
+	New(token, openStore(t, spec.StatusReady, ""), d, Info{}, discard).ServeHTTP(w, r)
 	return w.Code, strings.TrimSpace(w.Body.String())
 }
 

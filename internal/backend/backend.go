@@ -7,6 +7,7 @@ package backend
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/z-ph/previewd/internal/spec"
 )
@@ -26,6 +27,12 @@ type Backend interface {
 	// Status reports the state of the preview's services. A preview that
 	// does not exist has no services.
 	Status(ctx context.Context, ref spec.PRRef) (Status, error)
+	// Inspect describes the previews in refs for people to look at. Previews
+	// of which nothing is known are missing from the result.
+	Inspect(ctx context.Context, refs []spec.PRRef) (map[spec.PRRef]Detail, error)
+	// Usage measures what a service uses right now, which takes a second or
+	// two. It is empty when the service is not running.
+	Usage(ctx context.Context, ref spec.PRRef, service string) (Usage, error)
 }
 
 // UpRequest describes one deployment.
@@ -44,6 +51,7 @@ type LogsOptions struct {
 	Service string // empty for all services
 	Tail    int    // lines per service; 0 for all
 	Follow  bool
+	Bare    bool // without the name of the service before each line
 }
 
 // ServiceState is the state of one service container.
@@ -73,4 +81,30 @@ func (s Status) Running() bool {
 		}
 	}
 	return running
+}
+
+// Detail is the newest deployment of a preview, also if it failed.
+type Detail struct {
+	Expose   spec.Endpoint
+	Services []Service // by name
+}
+
+// Service is a service of the preview's file and the state of its container.
+// State is empty when there is no container (yet).
+type Service struct {
+	ServiceState
+	ExitCode   int
+	Image      string // empty when built
+	Dockerfile string // relative to the build context; empty when not built
+	StartedAt  time.Time
+	Restarts   int
+	DependsOn  []string
+	Volumes    []string // named volumes
+}
+
+// Usage is what the container of a service uses, as docker words it, e.g.
+// "1.25%" and "13.1MiB / 1GiB".
+type Usage struct {
+	CPU    string
+	Memory string
 }
