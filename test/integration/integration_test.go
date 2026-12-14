@@ -231,12 +231,76 @@ func TestPreviewLifecycle(t *testing.T) {
 	if out, _ := docker(t, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project); out != "" {
 		t.Errorf("volumes left: %q", out)
 	}
-	if out, _ := docker(t, "image", "ls", "-q", project+"-web"); out != "" {
-		t.Errorf("built image left: %q", out)
+	if out, _ := docker(t, "image", "ls", "-aq", "--filter", "label=com.docker.compose.project="+project); out != "" {
+		t.Errorf("built images left: %q", out)
 	}
 	if status, body := p.get(host, "/"); status != http.StatusBadGateway {
 		t.Errorf("after delete: %d %q", status, body)
 	}
+}
+
+func TestDownCleansRenamedServiceAndKeepsOtherPreview(t *testing.T) {
+	e := loadEnv(t)
+	ctx := context.Background()
+	b, err := compose.New(compose.Options{
+		StateDir: t.TempDir(), Env: compose.FilterEnv(os.Environ()), Network: e.network,
+		WaitTimeout: 3 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newPreviewd(t)
+
+	prA := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 5}
+	prB := spec.PRRef{Repo: spec.Repo{Owner: "it", Name: e.run}, Number: 6}
+	for _, ref := range []spec.PRRef{prA, prB} {
+		t.Cleanup(func() { _ = b.Down(context.Background(), ref) })
+	}
+
+	writeService := func(version, svc string) (string, *spec.Config) {
+		dir := checkout(t, e, version)
+		yml := "services:\n  " + svc + ":\n    build: ..\n" +
+			"    healthcheck: {test: [CMD, wget, -qO-, http://127.0.0.1:8080/], interval: 1s, retries: 30}\n" +
+			"x-preview: {expose: {service: " + svc + ", port: 8080}}\n"
+		if err := os.WriteFile(filepath.Join(dir, spec.ConfigPath), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := spec.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir, cfg
+	}
+
+	// Build prA with service "oldweb", then rename it to "web" so the tagged
+	// "<project>-oldweb" image is no longer in the latest compose model.
+	dirA1, cfgA1 := writeService("prA-v1", "oldweb")
+	if _, err := b.Up(ctx, backend.UpRequest{Ref: prA, Dir: dirA1, Config: cfgA1}); err != nil {
+		t.Fatal(err)
+	}
+	dirA2, cfgA2 := writeService("prA-v2", "web")
+	if _, err := b.Up(ctx, backend.UpRequest{Ref: prA, Dir: dirA2, Config: cfgA2}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep another preview running alongside it.
+	dirB, cfgB := writeService("prB-v1", "web")
+	upstreamB, err := b.Up(ctx, backend.UpRequest{Ref: prB, Dir: dirB, Config: cfgB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.serve(prB, upstreamB)
+
+	if err := b.Down(ctx, prA); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := docker(t, "image", "ls", "-aq", "--filter", "label=com.docker.compose.project="+prA.Project()); out != "" {
+		t.Errorf("prA images left after down (including renamed service): %q", out)
+	}
+	if out, _ := docker(t, "image", "ls", "-q", prB.Project()+"-web"); out == "" {
+		t.Errorf("prB image was removed when prA went down")
+	}
+	p.want(prB.Host(domain), "/", "prB-v1")
 }
 
 func TestPolicyRejectsHostAccess(t *testing.T) {

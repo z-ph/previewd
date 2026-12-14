@@ -19,8 +19,9 @@ type Backend interface {
 	// req and waits until it is healthy. It returns the upstream address
 	// ("host:port") that serves the preview.
 	Up(ctx context.Context, req UpRequest) (upstream string, err error)
-	// Down stops the preview and removes its containers, volumes and built
-	// images. Calling Down for a preview that does not exist is not an error.
+	// Down stops the preview and removes its containers, volumes, built images
+	// and unreferenced build cache. Calling Down for a preview that does not
+	// exist is not an error.
 	Down(ctx context.Context, ref spec.PRRef) error
 	// Logs writes the preview's logs to w.
 	Logs(ctx context.Context, ref spec.PRRef, opts LogsOptions, w io.Writer) error
