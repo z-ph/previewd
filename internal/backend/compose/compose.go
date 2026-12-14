@@ -99,11 +99,12 @@ func New(o Options) (*Backend, error) {
 }
 
 const (
-	modelFile   = "compose.json"
-	emptyEnv    = "empty.env"
-	maxModel    = 8 << 20
-	outputTail  = 4 << 10
-	maxPSOutput = 1 << 20
+	modelFile    = "compose.json"
+	emptyEnv     = "empty.env"
+	maxModel     = 8 << 20
+	outputTail   = 4 << 10
+	maxPSOutput  = 1 << 20
+	pruneTimeout = 2 * time.Minute
 )
 
 func (b *Backend) stateDir(ref spec.PRRef) string { return filepath.Join(b.o.StateDir, ref.Project()) }
@@ -206,15 +207,38 @@ func (b *Backend) Up(ctx context.Context, req backend.UpRequest) (string, error)
 			return "", fmt.Errorf("init: %w", err)
 		}
 	}
-	b.pruneImages(ctx, req.Ref, state)
+	b.pruneImages(ctx, req.Ref, state, false)
 	return fmt.Sprintf("%s:%d", alias, req.Config.Expose.Port), nil
 }
 
-// pruneImages deletes the project's untagged images: every rebuild leaves
-// the previous one behind. It only frees disk space, so a failure does not
-// fail the caller; the next Up or Down tries again.
-func (b *Backend) pruneImages(ctx context.Context, ref spec.PRRef, dir string) {
-	_ = b.run(ctx, dir, nil, false, "image", "prune", "--force", "--filter", "label=com.docker.compose.project="+ref.Project())
+// pruneImages deletes unused images of ref's compose project. With all false
+// (during Up), only untagged images left behind by rebuilds are removed; with
+// all true (during Down, once containers are gone), any remaining tagged images
+// of the project — such as services that were renamed or removed, or when
+// compose.json is missing — are removed as well. Images without this project's
+// label (shared base images and other previews) are not touched. It only frees
+// disk space, so a failure does not fail the caller; the next Up or Down tries
+// again.
+func (b *Backend) pruneImages(ctx context.Context, ref spec.PRRef, dir string, all bool) {
+	pctx, cancel := context.WithTimeout(ctx, pruneTimeout)
+	defer cancel()
+	args := []string{"image", "prune"}
+	if all {
+		args = append(args, "--all")
+	}
+	args = append(args, "--force", "--filter", "label="+labelProject+"="+ref.Project())
+	_ = b.run(pctx, dir, nil, false, args...)
+}
+
+// pruneBuildCache deletes dangling BuildKit cache once a preview's images are
+// gone. Layers that belonged only to this preview are no longer shared with any
+// image and are reclaimed; layers shared with other active previews, base
+// images or in-flight builds are kept. It only frees disk space, so a failure
+// does not fail Down.
+func (b *Backend) pruneBuildCache(ctx context.Context, dir string) {
+	pctx, cancel := context.WithTimeout(ctx, pruneTimeout)
+	defer cancel()
+	_ = b.run(pctx, dir, nil, false, "builder", "prune", "--force")
 }
 
 // connect attaches the containers of the exposed service to the shared
@@ -291,7 +315,8 @@ func (b *Backend) Down(ctx context.Context, ref spec.PRRef) error {
 	if err := b.run(ctx, dir, nil, false, args...); err != nil {
 		return err
 	}
-	b.pruneImages(ctx, ref, dir)
+	b.pruneImages(ctx, ref, dir, true)
+	b.pruneBuildCache(ctx, dir)
 	return os.RemoveAll(b.stateDir(ref))
 }
 

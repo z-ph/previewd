@@ -101,8 +101,11 @@ restarts. After you edit `.env`, run `docker compose up -d` again.
 
 ## Disk space
 
-previewd deletes the images that newer builds of a preview replace, and
-everything of a preview when it goes away. Docker limits its build cache by itself; see
+previewd deletes the images that newer builds of a preview replace. When a
+preview goes away, previewd removes all of its built images (including images of
+services that were renamed or removed) and prunes dangling build cache, keeping
+cache shared with other active previews, base images and in-flight builds.
+Docker also limits its build cache by itself; see
 [build garbage collection](https://docs.docker.com/build/cache/garbage-collection/)
 to change the limit. Base images such as `postgres` stay, because previews
 share them; `docker image prune --all` deletes the unused ones.

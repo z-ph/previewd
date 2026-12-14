@@ -322,29 +322,70 @@ func TestUpCanceled(t *testing.T) {
 	}
 }
 
-// Replaced images of the project are deleted; a failure to do so is not a
-// failed deployment.
+// Replaced images of the project are deleted after Up; Down deletes all
+// remaining project images (including tagged ones left by renamed/removed
+// services) and prunes dangling build cache. Failures to prune do not fail
+// deployments or teardowns.
 func TestPruneImages(t *testing.T) {
 	dir := t.TempDir()
 	r := &fakeRunner{answers: map[string]func(Command) error{
-		"config":      configAnswer(dir),
-		"image prune": func(Command) error { return errors.New("exit status 1") },
+		"config":        configAnswer(dir),
+		"image prune":   func(Command) error { return errors.New("exit status 1") },
+		"builder prune": func(Command) error { return errors.New("exit status 1") },
 	}}
-	b, _ := newBackend(t, r)
+	b, state := newBackend(t, r)
 	ctx := context.Background()
 	if _, err := b.Up(ctx, upRequest(dir, false)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"image", "prune", "--force", "--filter", "label=com.docker.compose.project=" + ref.Project()}
-	if got := r.call("image prune").Args; !reflect.DeepEqual(got, want) {
+	wantUp := []string{"image", "prune", "--force", "--filter", "label=com.docker.compose.project=" + ref.Project()}
+	if got := r.call("image prune").Args; !reflect.DeepEqual(got, wantUp) {
 		t.Errorf("after up: %q", got)
+	}
+	if slices.Contains(r.verbs(), "builder prune") {
+		t.Errorf("Up unexpectedly ran builder prune: %q", r.verbs())
 	}
 	r.calls = nil
 	if err := b.Down(ctx, ref); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.call("image prune").Args; !reflect.DeepEqual(got, want) {
-		t.Errorf("after down: %q", got)
+	if got, want := r.verbs(), []string{"down", "image prune", "builder prune"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("down verbs = %q, want %q", got, want)
+	}
+	wantDown := []string{"image", "prune", "--all", "--force", "--filter", "label=com.docker.compose.project=" + ref.Project()}
+	if got := r.call("image prune").Args; !reflect.DeepEqual(got, wantDown) {
+		t.Errorf("after down: %q, want %q", got, wantDown)
+	}
+	wantBuilder := []string{"builder", "prune", "--force"}
+	if got := r.call("builder prune").Args; !reflect.DeepEqual(got, wantBuilder) {
+		t.Errorf("builder prune: %q, want %q", got, wantBuilder)
+	}
+	if _, err := os.Stat(filepath.Join(state, ref.Project())); !os.IsNotExist(err) {
+		t.Errorf("state dir survived prune failures: %v", err)
+	}
+}
+
+type runnerFunc func(context.Context, Command) error
+
+func (f runnerFunc) Run(ctx context.Context, c Command) error { return f(ctx, c) }
+
+func TestDownPruneHasDeadline(t *testing.T) {
+	seen := map[string]bool{}
+	b, _ := newBackend(t, runnerFunc(func(ctx context.Context, c Command) error {
+		v := verb(c.Args)
+		if v == "image prune" || v == "builder prune" {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Errorf("%s ran without a deadline", v)
+			}
+			seen[v] = true
+		}
+		return nil
+	}))
+	if err := b.Down(context.Background(), ref); err != nil {
+		t.Fatal(err)
+	}
+	if !seen["image prune"] || !seen["builder prune"] {
+		t.Fatalf("seen = %v, want both image prune and builder prune", seen)
 	}
 }
 
@@ -357,8 +398,12 @@ func TestDown(t *testing.T) {
 	if _, err := b.Up(ctx, upRequest(dir, false)); err != nil {
 		t.Fatal(err)
 	}
+	r.calls = nil
 	if err := b.Down(ctx, ref); err != nil {
 		t.Fatal(err)
+	}
+	if got, want := r.verbs(), []string{"down", "image prune", "builder prune"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("down calls = %q, want %q", got, want)
 	}
 	down := r.call("down")
 	if f, _ := flag(down.Args, "-f"); f != filepath.Join(state, ref.Project(), modelFile) {
@@ -377,14 +422,24 @@ func TestDown(t *testing.T) {
 	if err := b.Down(ctx, ref); err != nil {
 		t.Fatal(err)
 	}
+	if got, want := r.verbs(), []string{"down", "image prune", "builder prune"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("down without model calls = %q, want %q", got, want)
+	}
 	down = r.call("down")
 	if _, ok := flag(down.Args, "-f"); ok || down.Dir != state {
 		t.Errorf("down without model: args %q dir %q", down.Args, down.Dir)
 	}
+	if got := r.call("image prune").Args; !slices.Contains(got, "--all") {
+		t.Errorf("down without model image prune missing --all: %q", got)
+	}
 
+	r.calls = nil
 	r.answers["down"] = func(Command) error { return errors.New("exit status 1") }
 	if err := b.Down(ctx, ref); err == nil {
 		t.Error("down error swallowed")
+	}
+	if got := r.verbs(); !reflect.DeepEqual(got, []string{"down"}) {
+		t.Errorf("failed down ran cleanup: %q", got)
 	}
 }
 
